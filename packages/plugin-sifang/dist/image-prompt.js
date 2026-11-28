@@ -47,10 +47,20 @@ function separators(source) {
         return null;
     return found;
 }
+/** A positioned character column is unmistakable even when the planner forgot the bar in front of it. */
+function withLeadingBar(source) {
+    const at = source.search(/@position\s*\(/i);
+    if (at < 0)
+        return source;
+    const firstBar = separators(source)?.find(item => item.value === '|')?.index ?? source.length;
+    return at < firstBar ? `${source.slice(0, at)}| ${source.slice(at)}` : source;
+}
 function parseScene(source, characterLimit) {
     const plain = { positive: source, characters: [] };
     if (!characterLimit)
         return plain;
+    // Otherwise the raw "@position(x,y) @角色" would reach NovelAI as scene text and the character would lose their anchor.
+    source = withLeadingBar(source);
     const operators = separators(source);
     if (!operators)
         return plain;

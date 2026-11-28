@@ -246,6 +246,31 @@ test('composition coordinates stay bound to appearance and negative fields throu
   assert.doesNotMatch(imagePlanningInput(plan, undefined, false), /@position/);
 });
 
+test('a character column that lost its leading bar still expands its anchor', async () => {
+  const library = { anchors: [
+    { id: 'a', name: '银发', aliases: [], appearance: 'silver hair', negative: '',
+      outfits: [{ id: 'dress', name: '礼服', tags: 'white dress' }], selectedOutfitId: 'dress' },
+  ], outfits: [] };
+  // Seen live on 2026-11-28: a one-character illustration came back with the reference as plain text and no anchor.
+  const scene = '1girl, nsfw, a girl kneeling on a cushion. @position(0.5,0.55) @银发:礼服, She kneels with her back straight.';
+  const prompt = await prepareImagePrompt(scene, '', '', 22, library);
+  assert.equal(prompt.positive, '1girl, nsfw, a girl kneeling on a cushion.');
+  assert.equal(prompt.characters.length, 1);
+  assert.match(prompt.characters[0].positive, /^silver hair, white dress, She kneels with her back straight\.$/);
+  assert.deepEqual(prompt.characters[0].center, { x: 0.5, y: 0.55 });
+  assert.doesNotMatch(JSON.stringify(prompt), /@position|@银发/);
+  // Two characters where only the second one kept its bar.
+  const pair = '1boy, 1girl, garden. @position(0.3,0.5) @银发, waving | @position(0.7,0.5) boy, black hair';
+  const both = await prepareImagePrompt(pair, '', '', 22, library);
+  assert.equal(both.positive, '1boy, 1girl, garden.');
+  assert.deepEqual(both.characters.map(character => character.center), [{ x: 0.3, y: 0.5 }, { x: 0.7, y: 0.5 }]);
+  assert.equal(both.characters[1].positive, 'boy, black hair');
+  // A reference that is already in a proper column is left alone.
+  const proper = await prepareImagePrompt('1girl, garden | @position(0.5,0.5) @银发, standing', '', '', 22, library);
+  assert.equal(proper.positive, '1girl, garden');
+  assert.equal(proper.characters.length, 1);
+});
+
 test('positioned prose continuations stay on their character instead of becoming unpositioned cast', async () => {
   const prompt = await prepareImagePrompt(
     '1boy, 2girls, garden | @position(0.3,0.42) boy, black hair | @position(0.42,0.6) girl, silver hair | She kneels beside a flower bed. | @position(0.72,0.62) girl, brown hair | She holds a watering can. ~ red eyes',
