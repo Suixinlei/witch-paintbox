@@ -101,8 +101,10 @@ function normalizeConnection(
   return { url: url.origin, token };
 }
 
+// Blocks that never carry an illustration: the reply's reasoning, the status bar, and the
+// planning, side-scene and review panels some presets emit around the story.
 const excluded =
-  /<(think|thoughts|thinking|analysis|statusData|image_prompt|UpdateVariable|script|style|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|(?![\s\S]))|<!--[^]*?(?:-->|(?![\s\S]))|^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[^]*?(?:^ {0,3}\2[ \t]*(?=\r?$)|(?![\s\S]))/gim;
+  /<(think|thoughts|thinking|analysis|build|statusData|parallel_world|critique|image_prompt|UpdateVariable|script|style|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|(?![\s\S]))|<!--[^]*?(?:-->|(?![\s\S]))|^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[^]*?(?:^ {0,3}\2[ \t]*(?=\r?$)|(?![\s\S]))/gim;
 
 /** End offsets of the prose lines that may carry an illustration. */
 function illustrationPoints(raw: string) {

@@ -43,7 +43,10 @@ const requests = async (page: Page, path: string) =>
         },
     );
 
-async function mockService(page: Page) {
+/** Where the mock plans its two pictures, as offsets into the raw reply. */
+const boatPlan: [number, number] = [line.length + 2, reply.length];
+
+async function mockService(page: Page, planned = boatPlan) {
   await page.route("**/e2e-paintbox/v1/**", async (route) => {
     const endpoint = new URL(route.request().url()).pathname.split("/").at(-1);
     if (endpoint === "health")
@@ -69,14 +72,14 @@ async function mockService(page: Page) {
         body: packet({
           added: [
             {
-              start: line.length + 2,
-              sourceOffset: line.length + 2,
+              start: planned[0],
+              sourceOffset: planned[0],
               summary: "Paper boat",
               prompt: "red paper boat, lake",
             },
             {
-              start: reply.length + 60,
-              sourceOffset: reply.length,
+              start: planned[1] + 60,
+              sourceOffset: planned[1],
               summary: "Pine reflections",
               prompt: "pine tree reflections, lake",
             },
@@ -167,6 +170,57 @@ test("Risu automatically draws every planned image once and attaches them after 
   expect(plans[0].risu).toEqual({ cardId: "char-A", automatic: true });
   expect(await requests(page, "/v1/images")).toHaveLength(2);
   expect(finished.calls.filter(({ kind }) => kind === "fetch")).toEqual([]);
+});
+
+test("only the story reaches planning when a preset wraps it in other blocks", async ({
+  page,
+}) => {
+  const pines = "The pines reflect in the water.";
+  const outlined = [
+    "<Thoughts>",
+    "REASONING",
+    "</Thoughts>",
+    "<build>",
+    "OUTLINE: the boat drifts past, then the pines.",
+    "</build>",
+    "<content>",
+    line,
+    pines,
+    "</content>",
+    "<statusData>time:10:45|",
+    "<parallel_world>",
+    "ELSEWHERE: a girl reads in the library.",
+    "</parallel_world>",
+    "<critique>",
+    "REVIEW: the pacing was slow.",
+    "</critique>",
+  ].join("\r\n");
+  const endOf = (text: string) => outlined.indexOf(text) + text.length;
+  await mockService(page, [endOf(line) + 2, endOf(pines)]);
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), outlined);
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  // The two story lines are all the service sees, at their original offsets.
+  const [plan] = await requests(page, "/v1/plan");
+  const original = plan?.original ?? "";
+  expect(original.split("\r\n").filter((row) => row.trim())).toEqual([
+    line,
+    pines,
+  ]);
+  expect(original).toHaveLength(endOf(pines));
+  expect(original.indexOf(line)).toBe(outlined.indexOf(line));
+  expect((await snapshot(page)).attachments[0]).toMatchObject({
+    expectedRawMessageText: outlined,
+    images: [
+      { alt: "Paper boat", offset: endOf(line), planned: true, path: "" },
+      {
+        alt: "Pine reflections",
+        offset: endOf(pines),
+        planned: true,
+        path: "",
+      },
+    ],
+  });
 });
 
 test("regenerating one picture reuses its saved prompt and replaces only that picture", async ({
