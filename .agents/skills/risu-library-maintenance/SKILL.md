@@ -32,10 +32,13 @@ node /mnt/d/Projects/witch-paintbox/.agents/skills/risu-library-maintenance/scri
 
 先比较原卡与服务当前资料，按用户指定范围修改。保留现有 ID、未涉及的外貌、别名、负面词、人设图、其他角色和服装。
 
+- **不要给人物加负面词（`negative`）。** 人物的 `negative` 只在用户自己明确要求时才改，其余时候保持原值（空就保持空）；画出来不对靠改服装 tags 的强度解决，不靠往人物上压负面词。2026-12-01 给雅加负面词被用户指出违规。
+- **外貌里不写 `nipples`／`areolae` 一类乳头标签。** 它们会把每张图都往露胸带，和服、正装盖不住；需要端装的服装人物一律去掉。
+
 - 固定外貌写 `appearance`；衣着、配饰写 `outfits[].tags`；武器、表情、动作、背景留给当轮提示词或场景资料。
 - **版权同人角色**（碧蓝航线／NIKKE／鸣潮等外来角色）`appearance` 直接写 Danbooru 角色标签（如 `belfast_(azur_lane), azur_lane`），不要手写展开外貌——角色标签对 NAI 最稳、最省事；**原创角色**才写发色眼色体型等完整外貌。标签用 Danbooru 规范名（别名可自动解析，如 `tsukatsuki_rio` 实为 `rio_(blue_archive)`），拿不准先查角色页确认。
 - 服装分两层，各管各的。`outfits[].tags` 是给 NAI 的提示词，怎么精准怎么来：版权角色的官方服装／皮肤直接写 Danbooru 皮肤专有标签（`<角色> (<皮肤英文名>) (<版权>)`，括号用 `\(` 转义，如 `azuma \(soft voice of spring\) \(azur lane\)`），不手写展开——一个皮肤标签比几十个衣着词准得多；只有 Danbooru 没收录的（原创设计、魔改、混搭）才手写衣着配饰。不要只拿角色标签当服装 tags——nsfw 画师串下角色标签盖不住，会出成裸体（2026-11-30 光辉试过）；原设没有单独皮肤标签时，默认套也挂一套具体皮肤标签。皮肤标签拿不准时查 Danbooru（wiki 页或 `tags.json`，只能单个或通配查，逗号列表不行）。
-- `outfits[].name` 不是提示词，是给 storyteller（正文模型与配图规划）认衣服用的标识，要和世界书人设里对这套衣服的叫法对得上。世界书里的服装描述同样只写给 storyteller 看：写清衣服是什么、怎么穿，不写画图标签。写描述前先查官设（Danbooru wiki、官方 wiki、换装公告），不要按皮肤英文名直译编造（例：`career counseling for the groom` 官设是 OL 教师装，不是「新郎随侍礼装」）。默认只写衣服描述、不写游戏皮肤名；用户要求写出名字时才写。
+- `outfits[].name` 不是提示词，是给 storyteller（正文模型与配图规划）认衣服用的标识，要和世界书人设里对这套衣服的叫法对得上。**名字照世界书里的叫法写，不要自己加括号后缀**（「礼法部制服」就写「礼法部制服」，不写「礼法部制服（白无垢式）」）；汇报时说的名字必须和写入的一致（2026-12-01 用户指出）。世界书里的服装描述同样只写给 storyteller 看：写清衣服是什么、怎么穿，不写画图标签。写描述前先查官设（Danbooru wiki、官方 wiki、换装公告），不要按皮肤英文名直译编造（例：`career counseling for the groom` 官设是 OL 教师装，不是「新郎随侍礼装」）。默认只写衣服描述、不写游戏皮肤名；用户要求写出名字时才写。
 - 改了服装，世界书人设（人物条目「服装」行、常驻的社团／名册条目里提到这套衣服的句子）要一起对上。写卡走 Risu 仓库 `risu-academy-add-character` 的 `add_character.py` load/save，按该仓库 AGENTS.md「写存档的节奏」执行；`library.mjs apply` 只写画匣，不写回 Risu 原卡。
 - 角色字段与四方一致：`id/name/aliases/appearance/negative/outfits/selectedOutfitId/portrait/updatedAt`；服装字段是 `id/name/tags`。本工具要求服务已完成从旧 `people/description/defaultOutfitId` 到 anchors 的迁移；当前本机实例已验证支持。遇到旧结构时停止并说明版本要求，不在维护脚本里私自迁移或生成旧格式。
 - 本卡允许原有韩文、英文姓名；不要套用全局四方库的中文命名限制改掉原卡姓名。别名保持本卡无歧义。缺少的外貌特征不要伪称原卡设定；用户授权设计时说明是新增设计。
