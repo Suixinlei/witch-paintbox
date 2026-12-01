@@ -37,6 +37,8 @@ node .agents/skills/sifang-library-maintenance/scripts/paintbox.mjs <命令>
 1. `list` 看现状；要改谁就 `show` 谁，拿到现有 appearance 与服装。
 2. **人物与服装分离**：appearance 只放固定特征（版权角色名、发色发型、瞳色、肤色、体型、种族等）；服装 tags 只放衣着与配饰，**不含武器**，也**不含背景/场景**。
    武器、表情、动作、场景留给当轮生图（预览时可放进 `--extra`），不要写进 appearance 或服装 tags。新增服装不得包含人物 appearance。
+   服装 tags 是给 NAI 的提示词，怎么精准怎么来：版权角色的官方服装／皮肤直接写 Danbooru 皮肤专有标签（如 `azuma \(soft voice of spring\) \(azur lane\)`），不手写展开；服装 name 是给 storyteller 认衣服用的标识，不是提示词。
+   本技能只管全局四方库。Risu 单卡人物走 [risu-library-maintenance](../risu-library-maintenance/SKILL.md)，不能传给这里的 `draw --character`。
 3. 新服装/新角色**先出图确认**：`draw` 生成预览（新服装用 `--tags` 传未保存的 tags），把图片给用户确认。
    人设图（默认立绘）必须**正视图、平视机位**：人物面向镜头站姿，可略微转头，禁止俯视/仰视/侧背/前倾等特殊大角度。
    出图时 positive 加 `front view, facing viewer, eye-level, straight-on angle`，negative 加 `from side, from behind, from above, from below, high angle view, low angle view, foreshortening`。

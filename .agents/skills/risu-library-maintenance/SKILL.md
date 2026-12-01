@@ -13,7 +13,7 @@ description: 只读提取本机 Risu 角色卡描述与世界书，在魔女画�
 - 目标是魔女画匣 `http://127.0.0.1:4783` 的 **Risu 单卡资料**。用 `card.chaId` 关联两边，卡名可能重复。服务 `risu.json` 中的 `library.anchors` 按卡隔离；全局 `settings.wp.data.anchors` 属于另一份库，字段相同不意味着自动共享。
 - 通过管理员 API 读写：`GET /v1/admin/risu`、`POST /v1/admin/risu/card` 和 `POST /v1/admin/risu/cards`。服务原子保存并热更新；维护资料无需重启、无需关闭 Risu，也不会写回 Risu 原卡。
 - 管理员令牌从 Windows 的 `%LOCALAPPDATA%/WitchPaintbox/service.env`（WSL2 自动解析挂载路径，也可用 `PAINTBOX_ENV_FILE` 指定） 自动读取。Risu 专用令牌不能编辑资料。不要打印密钥、整库或人设图 base64。
-- **Risu 与四方相同：先准备并显示 summary，只有用户点击该条「生图」才请求图片。维护人物、服装不代表启用自动出图，也不要为验证资料自动生成图片。** 用户要求预览时才执行对应绘图请求。**加人批次例外**（risu-academy-add-character 标准路线）：新角色人设图必须由助手通过本技能 draw 流程先生成、交用户过目，图过才写卡——属该批次授权生图，不适用「等用户点『生图』」。
+- **Risu 与四方相同：先准备并显示 summary，只有用户点击该条「生图」才请求图片。维护人物、服装不代表启用自动出图，也不要为验证资料自动生成图片。** 用户要求预览时才执行对应绘图请求。**加人批次例外**（risu-academy-add-character 标准路线）：新角色人设图必须由助手通过 [witch-paintbox-portrait](../witch-paintbox-portrait/SKILL.md) 的 `outfit` 流程先生成、交用户过目，图过才写卡——属该批次授权生图，不适用「等用户点『生图』」。
 
 ## 读取角色卡
 
@@ -34,6 +34,9 @@ node /mnt/d/Projects/witch-paintbox/.agents/skills/risu-library-maintenance/scri
 
 - 固定外貌写 `appearance`；衣着、配饰写 `outfits[].tags`；武器、表情、动作、背景留给当轮提示词或场景资料。
 - **版权同人角色**（碧蓝航线／NIKKE／鸣潮等外来角色）`appearance` 直接写 Danbooru 角色标签（如 `belfast_(azur_lane), azur_lane`），不要手写展开外貌——角色标签对 NAI 最稳、最省事；**原创角色**才写发色眼色体型等完整外貌。标签用 Danbooru 规范名（别名可自动解析，如 `tsukatsuki_rio` 实为 `rio_(blue_archive)`），拿不准先查角色页确认。
+- 服装分两层，各管各的。`outfits[].tags` 是给 NAI 的提示词，怎么精准怎么来：版权角色的官方服装／皮肤直接写 Danbooru 皮肤专有标签（`<角色> (<皮肤英文名>) (<版权>)`，括号用 `\(` 转义，如 `azuma \(soft voice of spring\) \(azur lane\)`），不手写展开——一个皮肤标签比几十个衣着词准得多；只有 Danbooru 没收录的（原创设计、魔改、混搭）才手写衣着配饰。不要只拿角色标签当服装 tags——nsfw 画师串下角色标签盖不住，会出成裸体（2026-11-30 光辉试过）；原设没有单独皮肤标签时，默认套也挂一套具体皮肤标签。皮肤标签拿不准时查 Danbooru（wiki 页或 `tags.json`，只能单个或通配查，逗号列表不行）。
+- `outfits[].name` 不是提示词，是给 storyteller（正文模型与配图规划）认衣服用的标识，要和世界书人设里对这套衣服的叫法对得上。世界书里的服装描述同样只写给 storyteller 看：写清衣服是什么、怎么穿，不写画图标签。写描述前先查官设（Danbooru wiki、官方 wiki、换装公告），不要按皮肤英文名直译编造（例：`career counseling for the groom` 官设是 OL 教师装，不是「新郎随侍礼装」）。默认只写衣服描述、不写游戏皮肤名；用户要求写出名字时才写。
+- 改了服装，世界书人设（人物条目「服装」行、常驻的社团／名册条目里提到这套衣服的句子）要一起对上。写卡走 Risu 仓库 `risu-academy-add-character` 的 `add_character.py` load/save，按该仓库 AGENTS.md「写存档的节奏」执行；`library.mjs apply` 只写画匣，不写回 Risu 原卡。
 - 角色字段与四方一致：`id/name/aliases/appearance/negative/outfits/selectedOutfitId/portrait/updatedAt`；服装字段是 `id/name/tags`。本工具要求服务已完成从旧 `people/description/defaultOutfitId` 到 anchors 的迁移；当前本机实例已验证支持。遇到旧结构时停止并说明版本要求，不在维护脚本里私自迁移或生成旧格式。
 - 本卡允许原有韩文、英文姓名；不要套用全局四方库的中文命名限制改掉原卡姓名。别名保持本卡无歧义。缺少的外貌特征不要伪称原卡设定；用户授权设计时说明是新增设计。
 - `show` 返回 `revision`。操作文件用该版本，脚本默认预览；任务授权的修改可直接加 `--apply`，不另设一轮通用批准。409 时重新读、重新比较，不自动重放旧草稿。
