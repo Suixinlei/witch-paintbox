@@ -52,7 +52,9 @@ function parseArgs(argv) {
 }
 
 const { positional, outfit, save, preview, redraw, out } = parseArgs(process.argv.slice(2));
-const [cardId = DEFAULT_CARD, key, kind = 'nude'] = positional;
+// 第一个参数不是卡 ID 时按「默认卡＋人物」理解（技能说明允许不写 cardId）。
+const isCardId = value => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value ?? '');
+const [cardId = DEFAULT_CARD, key, kind = 'nude'] = isCardId(positional[0]) ? positional : [undefined, ...positional];
 if (!key) fail('用法：portrait.mjs <cardId> <人物id|别名|名> <nude|front|side|genitals|outfit> [--outfit <服装id|名>] [--save] [--preview] [--out <文件>]');
 if (!KINDS[kind]) fail(`种类只支持：${Object.keys(KINDS).join(' / ')}`);
 if (out && KINDS[kind].length > 1) fail('--out 一次只能指定一张，请改用 front 或 side');
