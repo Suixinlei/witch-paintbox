@@ -318,6 +318,8 @@ function fieldsForArtistPresets(entry) {
   select.addEventListener('change', () => {
     if (select.value) entry.artistPresetIds = { novelai: select.value };
     else delete entry.artistPresetIds;
+    // The character editor reads the binding when it draws a portrait; tell it the selection moved.
+    cardPeopleView?.dispatchEvent(new Event('witch-paintbox:artist-preset-changed'));
   });
   label.append(select);
   byId('card-artist-presets').replaceChildren(label);
@@ -413,7 +415,7 @@ function fieldsForCard(entry) {
     draft.revision = saved.revision;
     library.anchors = next;
     byId('card-people-count').textContent = `${next.length} 人`;
-  });
+  }, () => entry.artistPresetIds?.novelai);
 }
 
 function updateCardFields(entry) {
@@ -690,13 +692,20 @@ function queueText({ active, queued }) {
   return `执行中 ${active} · 等待 ${queued}`;
 }
 
+// How much of the newest planning prompts the model provider served from its cache.
+function cacheText(cache) {
+  if (!cache?.requests) return '';
+  const total = cache.hit + cache.miss;
+  return total ? ` · 缓存命中 ${Math.round(100 * cache.hit / total)}%` : '';
+}
+
 async function monitor() {
   clearTimeout(liveTimer);
   try {
     const data = await json('admin/status', undefined, AbortSignal.timeout(8000));
     liveFailures = 0;
     byId('live-connection').textContent = data.configured ? '在线 · 接收请求' : '在线 · 待配置';
-    byId('live-prompt').textContent = queueText(data.prompt);
+    byId('live-prompt').textContent = `进行中 ${data.planning}${cacheText(data.planCache)}`;
     byId('live-draw').textContent = queueText(data.draw);
     byId('live-check').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
   } catch (error) {

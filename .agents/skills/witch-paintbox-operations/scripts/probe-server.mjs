@@ -91,7 +91,9 @@ async function verify() {
   assert.ok(status.configured && health.revision && policy.preferences);
   assert.equal(health.version, await serviceVersion());
   assert.equal(resolve(summary.directory), resolve(process.env.PAINTBOX_DATA_DIR));
-  const idle = [status.prompt, status.draw].every(queue => queue.active === 0 && queue.queued === 0);
+  // A release before 2026-12-02 still queues planning under `prompt`; read whichever it reports.
+  const planning = status.planning ?? ((status.prompt?.active ?? 0) + (status.prompt?.queued ?? 0));
+  const idle = planning === 0 && status.draw.active === 0 && status.draw.queued === 0;
   let latestImageVerified = false;
   if (mode === 'full') {
     await checkAssets(request);

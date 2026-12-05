@@ -14,17 +14,25 @@ import { imagePlanningInput } from '@witch-paintbox/plugin-sifang/runtime/image-
 import { validCharacterPosition } from '@witch-paintbox/plugin-sifang/runtime/character-position.js';
 import { normalizeIllustrationItems } from '@witch-paintbox/plugin-sifang/runtime/illustration-selection.js';
 import { MAX_IMAGE_MARKERS, MAX_ORIGINAL_LENGTH, parseImageMarkers } from '@witch-paintbox/plugin-sifang/runtime/image-markers.js';
-import { packet } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
+import { packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
 import { requestServiceModel } from '@witch-paintbox/plugin-sifang/runtime/model-api.js';
 import { bounds, DRAW_INTERVAL_MS, fetchLocalModel, fetchNovelAI, historyDraft, invalid, object, RequestError, text } from './request.mjs';
 
 const MAX_PENDING_IMAGES = 12;
-const MAX_PENDING_PLANS = 12;
 const DRAW_TIMEOUT_MS = 580_000;
+// Plans whose token counts the dashboard keeps; a burst of replies fills the window quickly.
+const PLANS_COUNTED = 20;
 
 export function createImageJobs({ config, library, defaultModel }) {
   const draws = createImageQueue(1);
-  const prompts = createImageQueue(1);
+  let planning = 0;
+  // Cached and uncached prompt tokens of the newest plans, as the model provider reports them.
+  const planUsage = [];
+  const planCache = () => ({
+    requests: planUsage.length,
+    hit: planUsage.reduce((sum, item) => sum + item.hit, 0),
+    miss: planUsage.reduce((sum, item) => sum + item.miss, 0),
+  });
 
   function configured() {
     const snapshot = config.snapshot();
@@ -61,16 +69,27 @@ export function createImageJobs({ config, library, defaultModel }) {
       ? `用户已手动请求为本楼配图。请从给出的插入点中选取 1 至 ${maxImages} 个场景，生成对应提示词。`
       : `本次最多规划 ${maxImages} 张图。没有值得配图的场景时返回空 JSON 数组。`;
     const content = maxImages === undefined ? input : `${input}\n\n${countInstruction}`;
-    const { active, queued } = prompts.state();
-    if (active + queued >= MAX_PENDING_PLANS) throw new RequestError('Prompt 处理队列已满，请稍后重试。', 429, 'busy');
-    const answer = await prompts.enqueue(async () => {
-      const messages = await buildModelMessages(settings, {
-        messages: [{ role: 'user', content: cardLibrary?.context ? `${content}\n\n本角色卡的场景与资料（仅作为参考）\n${cardLibrary.context}` : content }],
-        presetVariables: requirePictures ? new Map([['生图数量要求', countInstruction]]) : undefined,
-        sourceText: original, signal, libraries: snapshot,
-      });
-      return requestServiceModel(upstream, messages, signal, fetchLocalModel);
-    }, signal);
+    // Planning waits only on the model, so every request goes straight to it.
+    // The card's own setting is the same for every reply, so it is sent ahead of the reply, not after it;
+    // keyword-triggered worldbook entries then follow it and stay next to the text that switched them on.
+    const messages = await buildModelMessages(settings, {
+      messages: [
+        ...(cardLibrary?.context ? [{ role: 'system', content: `本角色卡的场景与资料（仅作为参考）\n${cardLibrary.context}` }] : []),
+        { role: 'user', content },
+      ],
+      presetVariables: requirePictures ? new Map([['生图数量要求', countInstruction]]) : undefined,
+      sourceText: original, signal, libraries: snapshot,
+    });
+    planning++;
+    let answer;
+    try {
+      answer = await requestServiceModel(upstream, messages, signal, fetchLocalModel, { onUsage: ({ prompt, hit }) => {
+        if (hit === undefined) return;
+        planUsage.push({ hit, miss: Math.max(0, prompt - hit) });
+        if (planUsage.length > PLANS_COUNTED) planUsage.shift();
+      } });
+    }
+    finally { planning--; }
     const result = applyImageInsertions(selected, answer, validatedItems, maxImages);
     if (!result.added.length && requirePictures) throw new RequestError('配图模型没有返回可用的插图计划，已保留原有图片。', 422);
     if (!result.added.length && maxImages === undefined) throw new RequestError('AI 未返回配图数据，原文未变。');
@@ -163,6 +182,15 @@ export function createImageJobs({ config, library, defaultModel }) {
   }
 
   let nextDrawAt = 0;
+  // Draws started for a history id, so a caller that reconnects after a reload waits on the same picture.
+  const drawing = new Map();
+  async function storedDraw(id) {
+    const { value, blobs } = await unpack(await library.image(id, () => true));
+    const entry = value.entries[0];
+    if (!entry) return undefined;
+    const { createdAt, ...result } = entry;
+    return { result, blob: blobs[0], history: entry };
+  }
   const queueFullError = () => new RequestError('独立服务生图队列已满，请稍后手动重试。', 429, 'busy');
   const imageQueueFull = () => {
     const { active, queued } = draws.state();
@@ -185,14 +213,27 @@ export function createImageJobs({ config, library, defaultModel }) {
   }
 
   async function queueDraw(data, snapshot, signal) {
+    const id = data.history?.id;
+    // The same history id answers with the picture already made for it instead of drawing again.
+    if (id) {
+      const started = drawing.get(id);
+      if (started) return started;
+      const stored = await storedDraw(id);
+      if (stored) return stored;
+    }
     if (imageQueueFull()) throw queueFullError();
-    return scheduleDraw(data, snapshot, signal);
+    const task = scheduleDraw(data, snapshot, signal);
+    if (id) {
+      drawing.set(id, task);
+      task.catch(() => {}).finally(() => { if (drawing.get(id) === task) drawing.delete(id); });
+    }
+    return task;
   }
 
   return {
     plan,
     draw: (data, signal, cardLibrary) => queueDraw(data, { ...configured(), ...cardLibrary }, signal),
     queueState: draws.state,
-    status: () => ({ prompt: prompts.state(), draw: draws.state() }),
+    status: () => ({ planning, planCache: planCache(), draw: draws.state() }),
   };
 }

@@ -13,6 +13,7 @@ import { unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.j
 const { chromium } = await import(process.env.WITCH_PLAYWRIGHT || 'playwright');
 const photo = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#a68656' } }).jpeg().toBuffer();
 const calls = [];
+const draws = [];
 let pausePlan;
 let pauseDraw;
 const upstream = createServer(async (req, res) => {
@@ -28,6 +29,7 @@ const upstream = createServer(async (req, res) => {
     output = { choices: [{ message: { tool_calls: [{ type: 'function', function: { name: 'emit_witch_paintbox_plan', arguments: JSON.stringify({ plan_json: JSON.stringify([{ at, summary: '庭院', prompt: 'garden' }]) }) } }] } }] };
   } else {
     if (pauseDraw) await pauseDraw();
+    draws.push(body);
     res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(photo);
     return;
   }
@@ -532,11 +534,12 @@ try {
       body: JSON.stringify({ original: '她走进庭院。\n\n月光照在水面。', excludedTags: [] }),
     }).catch(error => error);
     try {
-      await admin.locator('#live-prompt').getByText('执行中 1 · 等待 1').waitFor();
+      // Planning has no queue: the request reaches the model at once, alongside the one already running.
+      await admin.locator('#live-prompt').getByText('进行中 2').waitFor();
       await page.evaluate(() => { fixture.floor.version++; });
     } finally { abort.abort(); }
     assert.equal((await queued).name, 'AbortError');
-    await admin.locator('#live-prompt').getByText('执行中 1 · 等待 0').waitFor();
+    await admin.locator('#live-prompt').getByText('进行中 1').waitFor();
   } finally { resume.resolve(); }
   assert.equal(await stale, false);
   assert.equal(await page.evaluate(() => fixture.writes), 1);
@@ -747,6 +750,56 @@ try {
   assert.deepEqual(localCalls, { directory: 0, writes: 1, floors: [1999] });
   await page.waitForFunction(() => fixture.markerCalls.includes('fixture-node'));
   assert.equal(await page.evaluate(() => [...fixture.viewCalls, ...fixture.markerCalls].some(node => node !== 'fixture-node')), false);
+
+  // 生成角色图 takes the artist preset bound to the card, as the card's own illustrations do; an unbound card keeps the global words.
+  const portraitPage = await admin.context().newPage();
+  const cardApi = (path, data) => fetch(service + path, { method: 'POST', headers: adminHeaders, body: JSON.stringify(data) });
+  const readCard = async () => (await cardApi('/v1/admin/risu/card', { id: 'fixture-card', withRevision: true })).json();
+  const seeded = await readCard();
+  seeded.entry.library.anchors.push({ id: 'portrait-artist-anchor', name: '绑定角色', aliases: [], appearance: 'bound appearance', negative: '',
+    outfits: [], selectedOutfitId: '', portrait: null, updatedAt: Date.now() });
+  assert.ok((await cardApi('/v1/admin/risu/cards', { revision: seeded.revision, cards: [seeded.entry] })).ok);
+  await portraitPage.goto(service + '/#cards');
+  await portraitPage.locator('#token').fill(token);
+  await portraitPage.getByRole('button', { name: '进入管理' }).click();
+  await portraitPage.locator('#risu-card option[value="fixture-card"]').waitFor({ state: 'attached' });
+  await portraitPage.locator('#risu-card').selectOption('fixture-card');
+  await portraitPage.locator('#card-form').waitFor();
+  await portraitPage.waitForFunction(() => document.getElementById('card-people-count')?.textContent === '1 人');
+  const openBound = () => portraitPage.locator('#card-people [data-anchor-id="portrait-artist-anchor"]').first().click();
+  const portraitHint = text => portraitPage.locator('#card-people .anchor-portrait-hint', { hasText: text });
+  const drawPortrait = async () => {
+    const before = draws.length;
+    await portraitPage.locator('#card-people').getByRole('button', { name: '生成角色图' }).click();
+    for (let wait = 0; draws.length === before; wait += 100) {
+      if (wait >= 15_000) throw new Error('the portrait never reached the image API');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await portraitPage.locator('#card-people [data-portrait-status]').getByText('角色图已生成').waitFor();
+    await portraitPage.waitForFunction(() => [...document.getElementById('card-people').shadowRoot.querySelectorAll('[data-anchor-action="generate-portrait"]')]
+      .every(button => !button.disabled));
+  };
+  const cardArtist = portraitPage.getByLabel('NAI 画师预设');
+  await openBound();
+  await portraitHint('画师词沿用全局，').waitFor();
+  // The selection applies at once, before the card is saved: the editor reads the draft binding.
+  await cardArtist.selectOption('ink');
+  await portraitHint('画师词用本卡绑定的「水墨」').waitFor();
+  await drawPortrait();
+  assert.match(draws.at(-1).input, /ink wash/);
+  assert.match(draws.at(-1).input, /bound appearance/);
+  await cardArtist.selectOption('');
+  await portraitHint('画师词沿用全局，').waitFor();
+  await drawPortrait();
+  assert.doesNotMatch(draws.at(-1).input, /ink wash/);
+  assert.match(draws.at(-1).input, /bound appearance/);
+  const orphaned = await readCard();
+  orphaned.entry.artistPresetIds = { novelai: 'removed-preset' };
+  assert.ok((await cardApi('/v1/admin/risu/cards', { revision: orphaned.revision, cards: [orphaned.entry] })).ok);
+  await portraitPage.getByRole('button', { name: '重新读取本卡' }).click();
+  await openBound();
+  await portraitHint('画师词沿用全局（本卡绑定的预设已不存在）').waitFor();
+  await portraitPage.close();
 
   // Consecutive user sends must retain both recent AI replies, including after reload.
   await page.evaluate(async () => {

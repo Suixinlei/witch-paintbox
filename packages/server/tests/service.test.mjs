@@ -326,13 +326,14 @@ test('standalone service plans once, returns a binary image once and keeps histo
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     calls.push({ url: req.url, body, key: req.headers.authorization });
     let output;
-    if (req.url === '/v1/chat/completions') {
-      const input = JSON.stringify(body.tools);
-      const points = Array.from(input.matchAll(/【插入点 (P\d+)】/g), match => match[1]);
-      const rows = [{ at: points[0], summary: '庭院', prompt: '@角色, moonlit courtyard' }];
-      if (plansTwo) rows.push({ at: points[1] ?? points[0], summary: '第二张配图', prompt: secondPrompt });
-      output = { choices: [{ message: { tool_calls: [{ type: 'function', function: { name: 'emit_witch_paintbox_plan', arguments: JSON.stringify({ plan_json: JSON.stringify(emptyPlan ? [] : rows) }) } }] } }] };
-    } else {
+      if (req.url === '/v1/chat/completions') {
+        const input = JSON.stringify(body.tools);
+        const points = Array.from(input.matchAll(/【插入点 (P\d+)】/g), match => match[1]);
+        const rows = [{ at: points[0], summary: '庭院', prompt: '@角色, moonlit courtyard' }];
+        if (plansTwo) rows.push({ at: points[1] ?? points[0], summary: '第二张配图', prompt: secondPrompt });
+        output = { choices: [{ message: { tool_calls: [{ type: 'function', function: { name: 'emit_witch_paintbox_plan', arguments: JSON.stringify({ plan_json: JSON.stringify(emptyPlan ? [] : rows) }) } }] } }],
+          usage: { prompt_tokens: 1000, completion_tokens: 40, prompt_cache_hit_tokens: 640, prompt_cache_miss_tokens: 360 } };
+      } else {
       if (finishedDrawAt !== undefined) drawIntervals.push(performance.now() - finishedDrawAt);
       peakDraws = Math.max(peakDraws, ++activeDraws);
       try {
@@ -466,6 +467,8 @@ test('standalone service plans once, returns a binary image once and keeps histo
     assert.match(JSON.stringify(calls[0].body.tools), /blue coat/);
     assert.match(JSON.stringify(calls[0].body.tools), /Return only the requested JSON\./);
     assert.match(JSON.stringify(calls[0].body.tools), /@position\(x,y\)/);
+    // The dashboard reads the cached share of the newest plans from these counts.
+    assert.deepEqual((await (await send('admin/status')).json()).planCache, { requests: 1, hit: 640, miss: 360 });
 
     const markerKey = JSON.stringify(['scope', 'chat', 'floor', parseImageMarkers(result.text)[0].raw, 1, 0]);
     const response = await send('images', {
@@ -613,6 +616,13 @@ test('standalone service plans once, returns a binary image once and keeps histo
       cards: [{ ...records[0], artistPresetIds: { unknown: 'ink' } }] })).status, 400);
     const saved = await send('admin/risu/cards', { revision: initial.revision, cards: records });
     assert.equal(saved.status, 200);
+    // A character's default may reference the shared outfit library; which outfit it names is checked when drawing, not on save.
+    const referencing = { card: { chaId: 'card-2', name: '引用通用服装' }, library: { anchors: [{ id: 'sailor', name: '水手', aliases: [], appearance: '1girl', negative: '',
+      outfits: [], selectedOutfitId: 'shared:uniform', portrait: null, updatedAt: 1 }], backgrounds: [] } };
+    const stale = { revision: initial.revision, cards: [referencing] };
+    assert.equal((await send('admin/risu/cards', stale)).status, 409, 'a shared reference passes validation and only fails the stale revision');
+    referencing.library.anchors[0].selectedOutfitId = 'missing';
+    assert.equal((await send('admin/risu/cards', stale)).status, 400, 'an owned id that does not exist is still rejected');
     const preferences = { ...initial.preferences, enabled: true, maxIllustrations: 1 };
     assert.equal((await send('admin/risu/preferences', { revision: (await saved.json()).revision, preferences })).status, 200);
     assert.equal((await send('admin/risu', undefined, risu)).status, 403);
@@ -640,6 +650,9 @@ test('standalone service plans once, returns a binary image once and keeps histo
       assert.ok(!context.includes('blue coat'));
       assert.match(context, /GLOBAL_COURTYARD_LIGHTING/);
       assert.doesNotMatch(context, /UNMATCHED_OCEAN_LIGHTING/);
+      // The card's setting reads ahead of the reply, and a keyword-triggered entry sits beside the reply, after it.
+      assert.ok(context.indexOf(record.card.desc) < context.indexOf('GLOBAL_COURTYARD_LIGHTING'));
+      assert.ok(context.indexOf('GLOBAL_COURTYARD_LIGHTING') < context.indexOf(original.slice(0, 6)));
     }
     const mismatched = request('card-0');
     mismatched.draw.scope = 'risu:card-1';
@@ -704,6 +717,13 @@ test('standalone service plans once, returns a binary image once and keeps histo
     await start();
     const savedPositions = await unpack(await (await send('history/image', { id: 'positioned' })).blob());
     assert.deepEqual(savedPositions.value.entries[0].characters.map(character => character.center), coordinates);
+    // A page that reloads mid-draw asks again for the same history id and gets the stored picture.
+    const drawn = calls.length;
+    const repeated = await unpack(await (await send('images', { input: { scene: '2girls, garden | @position(0.3,0.5) girl, silver hair ~ black hair | @position(0.7,0.5) girl, black hair' },
+      history: { id: 'positioned', markerKey: JSON.stringify(['scope', 'positions', 'floor']), title: '双人站位' } })).blob());
+    assert.equal(repeated.value.history.id, 'positioned');
+    assert.equal(repeated.blobs.length, 1);
+    assert.equal(calls.length, drawn, 'a repeated history id never draws again');
   } finally {
     await stop();
     await new Promise(resolve => upstream.close(resolve));
@@ -733,6 +753,32 @@ test('DeepSeek thinking control is explicit and limited to the official service 
   assert.deepEqual(requests.map(request => [request.thinking, request.reasoning_effort]), [
     [undefined, undefined], [{ type: 'disabled' }, undefined], [{ type: 'enabled' }, 'low'], [undefined, undefined],
   ]);
+});
+
+test('planning reports the cached share of the prompt, and a DeepSeek stream asks for it', async t => {
+  const requests = [];
+  const tool = { name: 'emit_witch_paintbox_plan', arguments: JSON.stringify({ plan_json: '[]' }) };
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body);
+    requests.push(request);
+    const usage = { prompt_tokens: 1000, completion_tokens: 40, prompt_cache_hit_tokens: 640, prompt_cache_miss_tokens: 360 };
+    if (!request.stream) return Response.json({ choices: [{ message: { tool_calls: [{ function: tool }] } }], usage });
+    const event = value => `data: ${JSON.stringify(value)}\n\n`;
+    return new Response(event({ choices: [{ delta: { tool_calls: [{ index: 0, function: tool }] } }] })
+      + event({ choices: [], usage }) + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const base = { ...defaultModelSettings(), mode: 'custom', url: 'https://api.deepseek.com', model: 'deepseek-flash' };
+  const signal = new AbortController().signal;
+  const messages = [{ role: 'user', content: 'Return an empty JSON array.' }];
+  const usage = [];
+  const onUsage = value => usage.push(value);
+  await requestServiceModel({ ...base, transport: 'nonstream' }, messages, signal, fetch, { onUsage });
+  assert.equal(requests[0].stream_options, undefined, 'a plain reply already carries the counts');
+  await requestServiceModel({ ...base, transport: 'compatible' }, messages, signal, fetch, { onUsage });
+  assert.deepEqual(requests[1].stream_options, { include_usage: true });
+  assert.deepEqual(usage, [{ prompt: 1000, completion: 40, hit: 640 }, { prompt: 1000, completion: 40, hit: 640 }]);
+  await requestServiceModel({ ...base, transport: 'compatible', url: 'https://compatible.example.test' }, messages, signal, fetch, { onUsage });
+  assert.equal(requests[2].stream_options, undefined, 'other gateways are not asked');
 });
 
 test('Legacy JSON output settings use ToolCall and preserve insertion validation', async t => {
