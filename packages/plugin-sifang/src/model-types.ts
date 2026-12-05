@@ -42,4 +42,13 @@ export interface ModelRequestOptions {
   signal?: AbortSignal;
   /** Stream: text received so far. Nonstream/compatible: final text only. Excludes reasoning-only fields. */
   onText?: (text: string) => void;
+  /** Called once with the token counts the provider reports for the finished request. */
+  onUsage?: (usage: ModelUsage) => void;
+}
+
+/** `hit` is the part of the prompt the provider served from its cache; omitted when it does not say. */
+export interface ModelUsage {
+  prompt: number;
+  completion: number;
+  hit?: number;
 }

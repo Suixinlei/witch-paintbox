@@ -1,5 +1,5 @@
 import { isServiceEditor } from './service-client.js';
-import { thinkingProvider, type ModelApiSettings, type ModelMessage, type ModelRequestOptions, type ModelTransport } from './model-types.js';
+import { thinkingProvider, type ModelApiSettings, type ModelMessage, type ModelRequestOptions, type ModelTransport, type ModelUsage } from './model-types.js';
 import type { PetFault } from './pet-events.js';
 import { isSifangEnvironment } from './sifang-host.js';
 
@@ -197,7 +197,7 @@ function splitUtf8Chunks(input: string, maxBytes = MAX_DESC_BYTES): string[] {
 /**
  * Packs the preset/feature-layer messages into the tool schema so static context sits at the
  * head of the request (implicit prefix caching). Descriptions over 28KB are split across
- * optional `context_vol_N` properties for gateways with a 32KB per-field limit.
+ * optional `context_vol_N` properties so no single field grows past that size.
  */
 function buildToolCallEnvelope(messages: readonly ModelMessage[]): { messages: ModelMessage[]; tools: JsonRecord[] } {
   const serialized = messages
@@ -218,7 +218,9 @@ function buildToolCallEnvelope(messages: readonly ModelMessage[]): { messages: M
   for (let i = 1; i < chunks.length; i++) {
     properties[`context_vol_${i}`] = {
       type: 'string',
-      description: `[Specification Segment Volume ${i}/${chunks.length - 1}]\n${chunks[i]}`,
+      // The heading carries no total: a count that changes with the reply's length would break
+      // the identical prefix every request shares from the first volume on.
+      description: `[Specification Segment Volume ${i}]\n${chunks[i]}`,
     };
   }
   const tools: JsonRecord[] = [{
@@ -312,6 +314,16 @@ function toolCallDelta(payload: JsonRecord): string {
   return typeof fn.arguments === 'string' ? fn.arguments : '';
 }
 
+/** DeepSeek itemises the cached share by name; OpenAI-style providers keep it in prompt_tokens_details. */
+function usageOf(payload: JsonRecord): ModelUsage | undefined {
+  const usage = record(payload.usage);
+  if (typeof usage.prompt_tokens !== 'number') return undefined;
+  const hit = [usage.prompt_cache_hit_tokens, record(usage.prompt_tokens_details).cached_tokens]
+    .find(value => typeof value === 'number');
+  return { prompt: usage.prompt_tokens, completion: typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0,
+    ...(hit !== undefined ? { hit } : {}) };
+}
+
 /** Compatible mode tolerates JSON bodies and SSE events containing a complete message. */
 async function readCompletion(response: Response, mode: ModelTransport, options: ModelRequestOptions): Promise<string> {
   if (!response.ok) throw new ModelApiError(`模型接口请求失败（HTTP ${response.status}）。`, statusFault(response.status));
@@ -323,6 +335,7 @@ async function readCompletion(response: Response, mode: ModelTransport, options:
   let text = '';
   let toolArgsRaw = '';
   let hasToolData = false;
+  let usage: ModelUsage | undefined;
   let bytes = 0;
   let finished = false;
   let eventName = '';
@@ -333,6 +346,7 @@ async function readCompletion(response: Response, mode: ModelTransport, options:
     if (mode === 'stream' || mode === 'toolcall') options.onText?.(text);
   };
   const consumePayload = (payload: JsonRecord) => {
+    usage = usageOf(payload) ?? usage;
     const choice = first(payload.choices);
     if (typeof choice.index === 'number' && choice.index > 0) return;
     const toolSnapshot = toolCallSnapshot(payload);
@@ -427,6 +441,7 @@ async function readCompletion(response: Response, mode: ModelTransport, options:
     if (!text.trim() && toolArgsRaw.trim()) update(extractPlanJsonFromArgs(toolArgsRaw) || toolArgsRaw.trim());
     if (!text.trim()) throw new ModelApiError('模型接口没有返回配图工具调用或文本正文。');
     if (mode !== 'stream' && mode !== 'toolcall') options.onText?.(text);
+    if (usage) options.onUsage?.(usage);
     return text;
   } finally {
     options.signal?.removeEventListener('abort', abortReader);
@@ -452,7 +467,8 @@ function tavernHost(): TavernModelHost {
 }
 
 /** Direct OpenAI-compatible connection for the standalone service. */
-export async function requestServiceModel(settings: ModelApiSettings, messages: readonly ModelMessage[], signal: AbortSignal, fetchLocalModel = fetch): Promise<string> {
+export async function requestServiceModel(settings: ModelApiSettings, messages: readonly ModelMessage[], signal: AbortSignal, fetchLocalModel = fetch,
+  options: ModelRequestOptions = {}): Promise<string> {
   validateModelRequest(settings, messages);
   const model = settings.model.trim();
   if (!model) throw new ModelApiError('请为独立服务配置模型名称。', 'setup');
@@ -464,6 +480,7 @@ export async function requestServiceModel(settings: ModelApiSettings, messages: 
   const disableThinking = local && model === 'huihui-ai/huihui-qwen3.8-27b-abliterated';
   const provider = thinkingProvider(String(custom_url));
   const wireMessages = envelope.messages;
+  const stream = settings.transport !== 'nonstream';
   const thinking = provider ? settings.thinkingMode : undefined;
   // GLM-5.3-Flash always thinks and rejects { type: 'disabled' }; its lightest effort is the floor for "off".
   const thinkingOptions = provider === 'deepseek'
@@ -473,10 +490,12 @@ export async function requestServiceModel(settings: ModelApiSettings, messages: 
     : {};
   return withRequest(signal, local ? 900_000 : 300_000, async requestSignal => {
     const payload = {
-      model, messages: wireMessages, stream: settings.transport !== 'nonstream',
+      model, messages: wireMessages, stream,
       max_tokens: settings.maxTokens, temperature: settings.temperature,
       ...thinkingOptions,
       ...(disableThinking ? { reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } } : {}),
+      // DeepSeek itemises the cached share of a prompt in a stream only when asked.
+      ...(provider === 'deepseek' && stream ? { stream_options: { include_usage: true } } : {}),
       tools: envelope.tools, tool_choice: 'required',
     };
     const send = (body: JsonRecord) => (local ? fetchLocalModel : fetch)(`${custom_url}/chat/completions`, {
@@ -484,7 +503,7 @@ export async function requestServiceModel(settings: ModelApiSettings, messages: 
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify(body),
     });
-    return readModelRequest(send, payload, settings.transport, { signal: requestSignal });
+    return readModelRequest(send, payload, settings.transport, { signal: requestSignal, onUsage: options.onUsage });
   });
 }
 

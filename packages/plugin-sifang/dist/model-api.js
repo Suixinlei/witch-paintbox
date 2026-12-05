@@ -190,7 +190,7 @@ function splitUtf8Chunks(input, maxBytes = MAX_DESC_BYTES) {
 /**
  * Packs the preset/feature-layer messages into the tool schema so static context sits at the
  * head of the request (implicit prefix caching). Descriptions over 28KB are split across
- * optional `context_vol_N` properties for gateways with a 32KB per-field limit.
+ * optional `context_vol_N` properties so no single field grows past that size.
  */
 function buildToolCallEnvelope(messages) {
     const serialized = messages
@@ -211,7 +211,9 @@ function buildToolCallEnvelope(messages) {
     for (let i = 1; i < chunks.length; i++) {
         properties[`context_vol_${i}`] = {
             type: 'string',
-            description: `[Specification Segment Volume ${i}/${chunks.length - 1}]\n${chunks[i]}`,
+            // The heading carries no total: a count that changes with the reply's length would break
+            // the identical prefix every request shares from the first volume on.
+            description: `[Specification Segment Volume ${i}]\n${chunks[i]}`,
         };
     }
     const tools = [{
@@ -321,6 +323,16 @@ function toolCallDelta(payload) {
     const fn = Array.isArray(delta.tool_calls) && delta.tool_calls.length ? record(call.function) : record(delta.function_call);
     return typeof fn.arguments === 'string' ? fn.arguments : '';
 }
+/** DeepSeek itemises the cached share by name; OpenAI-style providers keep it in prompt_tokens_details. */
+function usageOf(payload) {
+    const usage = record(payload.usage);
+    if (typeof usage.prompt_tokens !== 'number')
+        return undefined;
+    const hit = [usage.prompt_cache_hit_tokens, record(usage.prompt_tokens_details).cached_tokens]
+        .find(value => typeof value === 'number');
+    return { prompt: usage.prompt_tokens, completion: typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0,
+        ...(hit !== undefined ? { hit } : {}) };
+}
 /** Compatible mode tolerates JSON bodies and SSE events containing a complete message. */
 async function readCompletion(response, mode, options) {
     if (!response.ok)
@@ -334,6 +346,7 @@ async function readCompletion(response, mode, options) {
     let text = '';
     let toolArgsRaw = '';
     let hasToolData = false;
+    let usage;
     let bytes = 0;
     let finished = false;
     let eventName = '';
@@ -346,6 +359,7 @@ async function readCompletion(response, mode, options) {
             options.onText?.(text);
     };
     const consumePayload = (payload) => {
+        usage = usageOf(payload) ?? usage;
         const choice = first(payload.choices);
         if (typeof choice.index === 'number' && choice.index > 0)
             return;
@@ -476,6 +490,8 @@ async function readCompletion(response, mode, options) {
             throw new ModelApiError('模型接口没有返回配图工具调用或文本正文。');
         if (mode !== 'stream' && mode !== 'toolcall')
             options.onText?.(text);
+        if (usage)
+            options.onUsage?.(usage);
         return text;
     }
     finally {
@@ -500,7 +516,7 @@ function tavernHost() {
     return host;
 }
 /** Direct OpenAI-compatible connection for the standalone service. */
-export async function requestServiceModel(settings, messages, signal, fetchLocalModel = fetch) {
+export async function requestServiceModel(settings, messages, signal, fetchLocalModel = fetch, options = {}) {
     validateModelRequest(settings, messages);
     const model = settings.model.trim();
     if (!model)
@@ -513,6 +529,7 @@ export async function requestServiceModel(settings, messages, signal, fetchLocal
     const disableThinking = local && model === 'huihui-ai/huihui-qwen3.8-27b-abliterated';
     const provider = thinkingProvider(String(custom_url));
     const wireMessages = envelope.messages;
+    const stream = settings.transport !== 'nonstream';
     const thinking = provider ? settings.thinkingMode : undefined;
     // GLM-5.3-Flash always thinks and rejects { type: 'disabled' }; its lightest effort is the floor for "off".
     const thinkingOptions = provider === 'deepseek'
@@ -522,10 +539,12 @@ export async function requestServiceModel(settings, messages, signal, fetchLocal
             : {};
     return withRequest(signal, local ? 900_000 : 300_000, async (requestSignal) => {
         const payload = {
-            model, messages: wireMessages, stream: settings.transport !== 'nonstream',
+            model, messages: wireMessages, stream,
             max_tokens: settings.maxTokens, temperature: settings.temperature,
             ...thinkingOptions,
             ...(disableThinking ? { reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } } : {}),
+            // DeepSeek itemises the cached share of a prompt in a stream only when asked.
+            ...(provider === 'deepseek' && stream ? { stream_options: { include_usage: true } } : {}),
             tools: envelope.tools, tool_choice: 'required',
         };
         const send = (body) => (local ? fetchLocalModel : fetch)(`${custom_url}/chat/completions`, {
@@ -533,7 +552,7 @@ export async function requestServiceModel(settings, messages, signal, fetchLocal
             headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
             body: JSON.stringify(body),
         });
-        return readModelRequest(send, payload, settings.transport, { signal: requestSignal });
+        return readModelRequest(send, payload, settings.transport, { signal: requestSignal, onUsage: options.onUsage });
     });
 }
 function validateModelRequest(settings, messages) {

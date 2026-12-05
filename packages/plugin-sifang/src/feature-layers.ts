@@ -16,10 +16,16 @@ export interface FeatureContext {
   settings?: Readonly<ModelSettings>;
 }
 
+/**
+ * A layer message that changes from send to send is marked `defer`: buildModelMessages places it
+ * after the stable blocks, so it does not cut short the prefix a provider can reuse.
+ */
+export interface LayerMessage extends ModelMessage { defer?: boolean }
+
 export interface FeatureLayer {
   id: string;
   title: string;
-  messages(context: FeatureContext): readonly ModelMessage[] | Promise<readonly ModelMessage[]>;
+  messages(context: FeatureContext): readonly LayerMessage[] | Promise<readonly LayerMessage[]>;
 }
 
 const layers = new Map<string, FeatureLayer>();
@@ -49,18 +55,19 @@ export function onFeatureLayersChanged(callback: () => void): () => void {
   return () => changes.removeEventListener('change', callback);
 }
 
-function copyMessages(messages: readonly ModelMessage[]): ModelMessage[] {
+function copyMessages(messages: readonly LayerMessage[]): LayerMessage[] {
   if (!Array.isArray(messages) || messages.length > 500) throw new Error('功能层返回的消息数量无效。');
   return messages.map(message => {
     if (!message || !['system', 'user', 'assistant'].includes(message.role)
-      || typeof message.content !== 'string' || message.content.length > 1_048_576) {
+      || typeof message.content !== 'string' || message.content.length > 1_048_576
+      || message.defer !== undefined && typeof message.defer !== 'boolean') {
       throw new Error('功能层返回的消息格式无效。');
     }
-    return { role: message.role, content: message.content };
+    return { role: message.role, content: message.content, ...(message.defer ? { defer: true } : {}) };
   });
 }
 
-export async function featureLayerMessages(id: string, settings: ModelSettings, context: FeatureContext): Promise<ModelMessage[]> {
+export async function featureLayerMessages(id: string, settings: ModelSettings, context: FeatureContext): Promise<LayerMessage[]> {
   const layer = layers.get(id);
   if (!layer) throw new Error('功能层当前不可用，请关闭此条目或重新加载对应功能。');
   context.signal?.throwIfAborted();
@@ -75,8 +82,8 @@ export async function featureLayerMessages(id: string, settings: ModelSettings, 
 export async function buildModelMessages(settings: ModelSettings, context: FeatureContext): Promise<ModelMessage[]> {
   settings = normalizeSizeProtocolEntries(structuredClone(settings));
   context.signal?.throwIfAborted();
-  const input = copyMessages(context.messages).map(message => ({ ...message,
-    content: settings.hideImageContext ? stripImageBlocks(message.content) : message.content,
+  const input = copyMessages(context.messages).map(({ role, content }) => ({ role,
+    content: settings.hideImageContext ? stripImageBlocks(content) : content,
   }));
   const entries = new Map([...settings.head, ...settings.tail].map(entry => [`prompt:${entry.id}`, entry]));
   const enabledEntries = settings.promptOrder.flatMap(key => {
@@ -85,11 +92,21 @@ export async function buildModelMessages(settings: ModelSettings, context: Featu
   });
   const expanded = expandPresetMacros(enabledEntries, context.presetVariables);
   const output: ModelMessage[] = [];
+  // Deferred layer messages wait for the stable entries ahead of the material, then precede it.
+  let deferred: ModelMessage[] = [];
+  let beforeMaterial = true;
   for (const key of settings.promptOrder) {
-    if (key === 'input') output.push(...copyMessages(input));
-    else if (key.startsWith('layer:')) {
+    if (key === 'input') {
+      output.push(...input.slice(0, -1), ...deferred, ...input.slice(-1));
+      deferred = [];
+      beforeMaterial = false;
+    } else if (key.startsWith('layer:')) {
       const id = key.slice(6);
-      if (settings.enabledLayers.includes(id)) output.push(...await featureLayerMessages(id, settings, { ...context, messages: input }));
+      if (settings.enabledLayers.includes(id)) {
+        for (const { defer, ...message } of await featureLayerMessages(id, settings, { ...context, messages: input })) {
+          (defer && beforeMaterial ? deferred : output).push(message);
+        }
+      }
     } else {
       const entry = entries.get(key);
       if (!entry) throw new Error('预设排序引用了不存在的条目，请重新保存预设。');
@@ -97,6 +114,7 @@ export async function buildModelMessages(settings: ModelSettings, context: Featu
       if (content?.trim()) output.push(...copyMessages([{ role: entry.role, content }]));
     }
   }
+  output.push(...deferred);
   if (!output.some(message => message.content.trim())) throw new Error('当前没有可发送的内容。');
   return output;
 }

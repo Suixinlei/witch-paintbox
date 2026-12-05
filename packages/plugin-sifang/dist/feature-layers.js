@@ -32,10 +32,11 @@ function copyMessages(messages) {
         throw new Error('功能层返回的消息数量无效。');
     return messages.map(message => {
         if (!message || !['system', 'user', 'assistant'].includes(message.role)
-            || typeof message.content !== 'string' || message.content.length > 1_048_576) {
+            || typeof message.content !== 'string' || message.content.length > 1_048_576
+            || message.defer !== undefined && typeof message.defer !== 'boolean') {
             throw new Error('功能层返回的消息格式无效。');
         }
-        return { role: message.role, content: message.content };
+        return { role: message.role, content: message.content, ...(message.defer ? { defer: true } : {}) };
     });
 }
 export async function featureLayerMessages(id, settings, context) {
@@ -53,8 +54,8 @@ export async function featureLayerMessages(id, settings, context) {
 export async function buildModelMessages(settings, context) {
     settings = normalizeSizeProtocolEntries(structuredClone(settings));
     context.signal?.throwIfAborted();
-    const input = copyMessages(context.messages).map(message => ({ ...message,
-        content: settings.hideImageContext ? stripImageBlocks(message.content) : message.content,
+    const input = copyMessages(context.messages).map(({ role, content }) => ({ role,
+        content: settings.hideImageContext ? stripImageBlocks(content) : content,
     }));
     const entries = new Map([...settings.head, ...settings.tail].map(entry => [`prompt:${entry.id}`, entry]));
     const enabledEntries = settings.promptOrder.flatMap(key => {
@@ -63,13 +64,22 @@ export async function buildModelMessages(settings, context) {
     });
     const expanded = expandPresetMacros(enabledEntries, context.presetVariables);
     const output = [];
+    // Deferred layer messages wait for the stable entries ahead of the material, then precede it.
+    let deferred = [];
+    let beforeMaterial = true;
     for (const key of settings.promptOrder) {
-        if (key === 'input')
-            output.push(...copyMessages(input));
+        if (key === 'input') {
+            output.push(...input.slice(0, -1), ...deferred, ...input.slice(-1));
+            deferred = [];
+            beforeMaterial = false;
+        }
         else if (key.startsWith('layer:')) {
             const id = key.slice(6);
-            if (settings.enabledLayers.includes(id))
-                output.push(...await featureLayerMessages(id, settings, { ...context, messages: input }));
+            if (settings.enabledLayers.includes(id)) {
+                for (const { defer, ...message } of await featureLayerMessages(id, settings, { ...context, messages: input })) {
+                    (defer && beforeMaterial ? deferred : output).push(message);
+                }
+            }
         }
         else {
             const entry = entries.get(key);
@@ -80,6 +90,7 @@ export async function buildModelMessages(settings, context) {
                 output.push(...copyMessages([{ role: entry.role, content }]));
         }
     }
+    output.push(...deferred);
     if (!output.some(message => message.content.trim()))
         throw new Error('当前没有可发送的内容。');
     return output;

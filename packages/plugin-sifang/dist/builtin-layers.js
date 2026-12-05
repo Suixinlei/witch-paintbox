@@ -21,11 +21,17 @@ export function registerBuiltinLayers() {
                     if (selected.entries.some(id => !entries.some(entry => entry.id === id))) {
                         throw new Error(`世界书“${selected.name}”中有已挂载条目被删除，请重新选择。`);
                     }
-                    const content = entries.filter(entry => selected.entries.includes(entry.id) && entry.enabled && entry.content.trim())
-                        .filter(entry => isWorldbookEntryActive(entry, context.sourceText ?? ''))
+                    const active = entries.filter(entry => selected.entries.includes(entry.id) && entry.enabled && entry.content.trim())
+                        .filter(entry => isWorldbookEntryActive(entry, context.sourceText ?? ''));
+                    // Entries this text switches on differ from send to send, so they follow the stable ones and the other layers.
+                    const content = (constant) => active.filter(entry => entry.activation?.constant === constant)
                         .map(entry => entry.content).join('\n\n');
-                    if (content)
-                        messages.push({ role: 'system', content });
+                    const stable = content(true);
+                    const triggered = content(false);
+                    if (stable)
+                        messages.push({ role: 'system', content: stable });
+                    if (triggered)
+                        messages.push({ role: 'system', content: triggered, defer: true });
                 }
                 return messages;
             },
