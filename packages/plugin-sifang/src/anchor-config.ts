@@ -1,6 +1,7 @@
 import {
   loadAnchors, saveAnchor, deleteAnchor, onAnchorsChanged, newAnchorId,
-  ANCHOR_NAME_LIMIT, ANCHOR_ALIAS_LIMIT, ANCHOR_TAG_LIMIT, ANCHOR_PORTRAIT_LIMIT, type CharacterAnchor,
+  ANCHOR_NAME_LIMIT, ANCHOR_ALIAS_LIMIT, ANCHOR_TAG_LIMIT, ANCHOR_PORTRAIT_LIMIT,
+  defaultOutfit, isSharedOutfitReference, SHARED_OUTFIT_PREFIX, type CharacterAnchor,
 } from './anchor-store.js';
 import { getCurrentRoundImages, type CurrentRoundImage } from './current-images.js';
 import { imageHistoryPositive, onImageHistoryChanged } from './image-history.js';
@@ -14,6 +15,7 @@ import {
   loadSharedOutfits, saveSharedOutfit, deleteSharedOutfit, onSharedOutfitsChanged, type SharedOutfit,
 } from './shared-outfit-store.js';
 import { emitPetEvent, petEnd, petFault, petTaskId, withFault, type PetEvent } from './pet-events.js';
+import { portraitArtist, portraitArtistHint } from './portrait-artist.js';
 
 /** A portrait must read as a front-facing, eye-level, full-length standing figure; framing leads the prompt so the artist preset cannot turn it into a close-up. */
 const PORTRAIT_FRAMING = '1.6::full body::, 1.5::standing::, 1.4::straight-on::, looking at viewer, wide shot, simple background, feet visible';
@@ -56,7 +58,12 @@ export interface AnchorRepository {
   load(): Promise<CharacterAnchor[]>;
   save(anchor: CharacterAnchor): Promise<void>;
   remove(id: string): Promise<void>;
+  /** The artist preset this library is bound to (a Risu card); absent for the shared library and for cards that follow the global words. */
+  artistPresetId?(): string | undefined;
 }
+
+/** Fired on the editor's container when the preset binding changes outside the editor, so the portrait hint re-renders. */
+export const ARTIST_PRESET_CHANGED = 'witch-paintbox:artist-preset-changed';
 
 export class AnchorConfig {
   constructor(private repository?: AnchorRepository) {}
@@ -113,9 +120,16 @@ export class AnchorConfig {
     container.addEventListener('click', event => { void this.click(event); }, { signal });
     container.addEventListener('input', event => this.edit(event), { signal });
     container.addEventListener('change', event => this.change(event), { signal });
+    container.addEventListener(ARTIST_PRESET_CHANGED, () => {
+      if (this.draft && this.tab === 'anchors' && !this.busy) this.render();
+    }, { signal });
     this.unsubscribe = [
       onAnchorsChanged(() => { void this.refreshAnchors(); }),
-      onSharedOutfitsChanged(() => this.refreshSharedOutfits()),
+      // The character list shows which shared outfit a character wears by reference, so it follows library edits too.
+      onSharedOutfitsChanged(() => {
+        this.refreshSharedOutfits();
+        if (this.tab === 'anchors' && !this.draft && !this.busy) this.render();
+      }),
     ];
     if (!editor) this.unsubscribe.push(onImageHistoryChanged(() => this.scheduleRound()), watchChatRendering(() => this.scheduleRound()));
     this.round = [];
@@ -238,7 +252,32 @@ export class AnchorConfig {
       this.sharedOutfitsError = error instanceof Error ? error.message : '无法读取通用服装，请重试。';
     }
     if (this.tab === 'shared-outfits' && !this.sharedDraft && !this.busy) this.render();
-    if (this.tab === 'anchors' && this.draft && !this.busy) this.updateSharedOutfitChoices();
+    if (this.tab === 'anchors' && this.draft && !this.busy) { this.updateSharedOutfitChoices(); this.syncSharedOutfitOptions(); }
+  }
+
+  /** A character whose default is a shared reference lists that outfit in its wardrobe as the current one. */
+  private sharedDefaultItem(anchor: CharacterAnchor): string {
+    const shared = defaultOutfit(anchor, this.sharedOutfits);
+    return shared && isSharedOutfitReference(anchor.selectedOutfitId)
+      ? `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-shared-default><span>${escape(shared.name)}</span><small>当前服装 · 通用</small></button></li>` : '';
+  }
+
+  /** The shared outfits a character can wear by reference; the selection stores `shared:<id>`, not a copy of the tags. */
+  private sharedOutfitOptions(): string {
+    const draft = this.draft;
+    if (!draft) return '';
+    const missing = isSharedOutfitReference(draft.selectedOutfitId) && !this.sharedOutfits.some(outfit => `${SHARED_OUTFIT_PREFIX}${outfit.id}` === draft.selectedOutfitId)
+      ? `<option value="${escape(draft.selectedOutfitId)}" selected>（通用服装已不存在）</option>` : '';
+    return missing + this.sharedOutfits.map(outfit => `<option value="${escape(SHARED_OUTFIT_PREFIX + outfit.id)}"${draft.selectedOutfitId === SHARED_OUTFIT_PREFIX + outfit.id ? ' selected' : ''}>${escape(outfit.name)}</option>`).join('');
+  }
+
+  /** The library usually arrives after the first render, so the open editor's list is refreshed in place. */
+  private syncSharedOutfitOptions(): void {
+    const group = this.container?.querySelector<HTMLOptGroupElement>('[data-shared-outfits]');
+    if (!group) return;
+    const select = group.parentElement as HTMLSelectElement | null;
+    group.innerHTML = this.sharedOutfitOptions();
+    if (select) select.value = this.draft?.selectedOutfitId ?? '';
   }
 
   private render(): void {
@@ -283,7 +322,7 @@ export class AnchorConfig {
           <span class="anchor-edit-label">编辑</span>
           </button>
         </div>
-        <ul class="anchor-wardrobe">${anchor.outfits.map(outfit => `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="${escape(outfit.id)}"><span>${escape(outfit.name)}</span>${anchor.selectedOutfitId === outfit.id ? '<small>当前服装</small>' : ''}</button></li>`).join('')}
+        <ul class="anchor-wardrobe">${anchor.outfits.map(outfit => `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="${escape(outfit.id)}"><span>${escape(outfit.name)}</span>${anchor.selectedOutfitId === outfit.id ? '<small>当前服装</small>' : ''}</button></li>`).join('')}${this.sharedDefaultItem(anchor)}
           <li><button type="button" class="anchor-add-outfit" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="new">＋ 添加服装</button></li>
         </ul>
       </article>`;
@@ -360,7 +399,7 @@ export class AnchorConfig {
             <p class="config-status" id="anchor-aliases-hint">每个称呼需含汉字，最多 ${ANCHOR_ALIAS_LIMIT} 个；可用换行、中英文逗号分隔。别名共用当前角色的外貌与服装。</p>
             <label class="config-field"><span>角色图</span><input type="file" accept="image/png,image/jpeg,image/webp" data-anchor-portrait></label>
             <div class="anchor-portrait-actions"><button type="button" class="text-button" data-anchor-action="generate-portrait"${this.portraitRequest ? ' disabled' : ''}>生成角色图</button><button type="button" class="text-button" data-anchor-action="cancel-portrait"${this.portraitRequest ? '' : ' hidden'}>取消</button></div>
-            <p class="config-status anchor-portrait-hint">沿用生图 API 的参数与画师串，生成后点击“保存角色”保留。</p>
+            <p class="config-status anchor-portrait-hint">${escape(this.portraitHint())}</p>
             <p class="config-status${this.portraitError ? ' is-error' : ''}" data-portrait-status role="status">${escape(this.portraitNotice)}</p>
             ${draft.portrait ? '<button type="button" class="text-button" data-anchor-action="remove-portrait">移除角色图</button>' : ''}
           </div>
@@ -376,8 +415,8 @@ export class AnchorConfig {
         </div>
         <section class="anchor-outfit-section"><div class="anchor-toolbar"><h3 class="subsection-title">服装库</h3><button type="button" class="text-button" data-anchor-action="add-outfit">＋ 添加服装</button></div>
           ${this.sharedOutfitPickerView()}
-          <label class="config-field"><span>当前服装（默认）</span><select data-anchor-field="selectedOutfitId"><option value="">只用固定外貌</option>${draft.outfits.map(outfit => `<option value="${escape(outfit.id)}"${draft.selectedOutfitId === outfit.id ? ' selected' : ''}>${escape(outfit.name || '未命名服装')}</option>`).join('')}</select></label>
-          <p class="config-status">当前选择作为 default；其他服装也会随角色资料提供给模型，供当轮选择。</p>
+          <label class="config-field"><span>当前服装（默认）</span><select data-anchor-field="selectedOutfitId"><option value="">只用固定外貌</option>${draft.outfits.map(outfit => `<option value="${escape(outfit.id)}"${draft.selectedOutfitId === outfit.id ? ' selected' : ''}>${escape(outfit.name || '未命名服装')}</option>`).join('')}<optgroup label="通用服装" data-shared-outfits>${this.sharedOutfitOptions()}</optgroup></select></label>
+          <p class="config-status">当前选择作为 default；其他服装也会随角色资料提供给模型，供当轮选择。通用服装只记引用，随通用服装库的修改联动。</p>
           <div class="anchor-outfit-editors">${draft.outfits.map(outfit => `<details class="anchor-outfit" data-outfit="${escape(outfit.id)}"${outfit.id === draft.selectedOutfitId || !outfit.name ? ' open' : ''}>
             <summary>${escape(outfit.name || '新服装')}</summary>
             <div class="anchor-outfit-fields"><label class="config-field"><span>服装名称</span><input type="text" data-outfit-field="name" maxlength="${ANCHOR_NAME_LIMIT}" value="${escape(outfit.name)}" placeholder="例如：日常装"></label>
@@ -674,6 +713,12 @@ export class AnchorConfig {
     }
   }
 
+  /** Which artist words 生成角色图 takes next: the library's bound preset, or the global ones. */
+  private portraitHint(): string {
+    try { return portraitArtistHint(loadImageSettings(), this.repository?.artistPresetId?.()); }
+    catch { return '生图参数与画师词沿用生图 API 的设置，生成后点击“保存角色”保留。'; }
+  }
+
   private syncPortrait(): void {
     const request = this.portraitRequest;
     const generate = this.container?.querySelector<HTMLButtonElement>('[data-anchor-action="generate-portrait"]');
@@ -707,9 +752,9 @@ export class AnchorConfig {
     const draft = this.draft;
     if (!draft || this.busy || this.portraitRequest) return;
     const appearance = draft.appearance, negative = draft.negative, outfitId = draft.selectedOutfitId, portrait = draft.portrait;
-    const outfitTags = draft.outfits.find(outfit => outfit.id === outfitId)?.tags ?? '';
+    const outfitTags = defaultOutfit(draft, this.sharedOutfits)?.tags ?? '';
     const current = () => this.draft === draft && draft.appearance === appearance && draft.negative === negative && draft.selectedOutfitId === outfitId
-      && (draft.outfits.find(outfit => outfit.id === outfitId)?.tags ?? '') === outfitTags && draft.portrait === portrait;
+      && (defaultOutfit(draft, this.sharedOutfits)?.tags ?? '') === outfitTags && draft.portrait === portrait;
     this.deleting = false;
     this.container?.querySelector('.anchor-delete-confirm')?.remove();
     const request = new AbortController();
@@ -722,9 +767,11 @@ export class AnchorConfig {
     try {
       if (!appearance.trim()) throw withFault(new Error('请先填写角色的固定外貌 tag。'), 'setup');
       const settings = loadImageSettings();
+      // The library's bound preset replaces the global artist words, as it does when the service illustrates this card.
+      const artist = portraitArtist(settings, this.repository?.artistPresetId?.());
       emitPetEvent({ type: 'image', id: pet, source: 'portrait', phase: 'start', provider: settings.provider, summary: draft.name });
-      const positive = ['solo', PORTRAIT_FRAMING, settings.positive, appearance, outfitTags].map(part => part.trim()).filter(Boolean).join(', ');
-      const combinedNegative = [settings.negative, PORTRAIT_NEGATIVE, negative].map(part => part.trim()).filter(Boolean).join(', ');
+      const positive = ['solo', PORTRAIT_FRAMING, artist?.positive ?? settings.positive, appearance, outfitTags].map(part => part.trim()).filter(Boolean).join(', ');
+      const combinedNegative = [artist?.negative ?? settings.negative, PORTRAIT_NEGATIVE, negative].map(part => part.trim()).filter(Boolean).join(', ');
       const result = await generatePreparedImage(settings, { positive, negative: combinedNegative, characters: [] }, request.signal, progress => {
         if (request.signal.aborted || !current()) return;
         this.portraitPhase = progress.state;

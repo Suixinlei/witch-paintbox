@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --experimental-vm-modules tests/image-workflow.test.mjs && node tests/illustration-selection.test.mjs && node tests/anchor-resolver.test.mjs",
+    "test": "node --experimental-vm-modules tests/image-workflow.test.mjs && node tests/illustration-selection.test.mjs && node tests/anchor-resolver.test.mjs && node tests/model-messages.test.mjs && node tests/portrait-artist.test.mjs",
     "build:release": "node scripts/build-release.mjs",
     "test:release": "node tests/release-browser.mjs"
   },
