@@ -4,6 +4,8 @@ export const ANCHOR_NAME_LIMIT = 80;
 export const ANCHOR_ALIAS_LIMIT = 20;
 export const ANCHOR_TAG_LIMIT = 32_768;
 export const ANCHOR_PORTRAIT_LIMIT = 10 * 1024 * 1024;
+/** A character's default may point at the shared library instead of an owned outfit; the tags then follow the library. */
+export const SHARED_OUTFIT_PREFIX = 'shared:';
 const databaseName = 'witch-paintbox-anchors';
 const storeName = 'characters';
 const listeners = new Set();
@@ -174,7 +176,8 @@ function snapshot(value) {
         return { id, name, tags: requiredText(outfit?.tags, '服装标签', ANCHOR_TAG_LIMIT) };
     });
     const selectedOutfitId = anchor.selectedOutfitId.trim();
-    if (selectedOutfitId && !ids.has(selectedOutfitId))
+    // Which shared outfit a reference names is checked when the character is drawn, against the library in use then.
+    if (selectedOutfitId && !ids.has(selectedOutfitId) && !isSharedOutfitReference(selectedOutfitId))
         throw new Error('选中的服装不存在，请重新选择。');
     if (anchor.portrait && (!anchor.portrait.size || anchor.portrait.size > ANCHOR_PORTRAIT_LIMIT)) {
         throw new Error('封面图片不能为空，且不能超过 10 MB。');
@@ -343,6 +346,17 @@ export function validateAnchorLibrary(value) {
         }
     }
     return saved;
+}
+export function isSharedOutfitReference(selectedOutfitId) {
+    return selectedOutfitId.startsWith(SHARED_OUTFIT_PREFIX);
+}
+/** The outfit a character wears when a prompt names none: an owned outfit, else the shared one its selection references. */
+export function defaultOutfit(anchor, sharedOutfits = []) {
+    const owned = anchor.outfits.find(outfit => outfit.id === anchor.selectedOutfitId);
+    if (owned || !isSharedOutfitReference(anchor.selectedOutfitId))
+        return owned;
+    const id = anchor.selectedOutfitId.slice(SHARED_OUTFIT_PREFIX.length);
+    return sharedOutfits.find(outfit => outfit.id === id);
 }
 export async function replaceAnchors(value) {
     const saved = validateAnchorLibrary(value);

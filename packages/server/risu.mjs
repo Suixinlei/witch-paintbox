@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { isSharedOutfitReference } from '@witch-paintbox/plugin-sifang/runtime/anchor-store.js';
 import { bounds, invalid, object, RequestError, text } from './request.mjs';
 
 export const risuDefaults = { enabled: false, maxIllustrations: 3, dynamicSize: true, maxInputChars: 100_000, statusPortraits: true };
@@ -33,7 +34,9 @@ function cardRecord(value, legacy = false) {
       || !Array.isArray(anchor.outfits) || anchor.outfits.some(outfit => !object(outfit)
         || !text(outfit.id, 128) || !outfit.id || !text(outfit.name, 2048) || !text(outfit.tags, 32768))
       || new Set(anchor.outfits.map(outfit => outfit.id)).size !== anchor.outfits.length
-      || !text(anchor.selectedOutfitId, 128) || anchor.selectedOutfitId && !anchor.outfits.some(outfit => outfit.id === anchor.selectedOutfitId)
+      // A default may reference the shared outfit library (shared:<id>); which library applies is checked when drawing.
+      || !text(anchor.selectedOutfitId, 128)
+      || anchor.selectedOutfitId && !isSharedOutfitReference(anchor.selectedOutfitId) && !anchor.outfits.some(outfit => outfit.id === anchor.selectedOutfitId)
       || !Number.isFinite(anchor.updatedAt) || anchor.updatedAt < 0
       || anchor.portrait !== null && (!text(anchor.portrait, 14 * 1024 * 1024) || !/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(anchor.portrait)))
     || new Set(value.library.anchors.map(anchor => anchor.id)).size !== value.library.anchors.length

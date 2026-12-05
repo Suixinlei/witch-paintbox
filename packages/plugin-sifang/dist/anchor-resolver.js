@@ -1,4 +1,4 @@
-import { loadAnchors } from './anchor-store.js';
+import { defaultOutfit, loadAnchors } from './anchor-store.js';
 import { loadSharedOutfits } from './shared-outfit-store.js';
 import { withFault } from './pet-events.js';
 const alternateClothing = new Set(['nude', 'completely nude', 'topless', 'bikini', 'swimsuit', 'nightgown', 'towel']);
@@ -168,14 +168,14 @@ export function resolveAnchorPromptFields(prompt, anchors, sharedOutfits = []) {
         if (outfitName !== null) {
             if (outfitName !== '无服装') {
                 // Model-written prompts sometimes guess a sibling character's outfit.
-                // Fall back to the selected default instead of failing the whole draw.
+                // A shared outfit goes by name too; otherwise fall back to the selected default instead of failing the whole draw.
                 outfit = anchor.outfits.find(item => item.name === outfitName)
-                    ?? (prefixed && outfitName === 'base' ? undefined
-                        : anchor.outfits.find(item => item.id === anchor.selectedOutfitId));
+                    ?? sharedOutfits.find(item => item.name === outfitName)
+                    ?? (prefixed && outfitName === 'base' ? undefined : defaultOutfit(anchor, sharedOutfits));
             }
         }
         else if (!prefixed || !omitDefault) {
-            outfit = anchor.outfits.find(item => item.id === anchor.selectedOutfitId);
+            outfit = defaultOutfit(anchor, sharedOutfits);
             if (anchor.selectedOutfitId && !outfit)
                 throw withFault(new Error(`角色“${anchor.name}”选中的服装不存在，请重新选择。`), 'reference');
         }

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { formatAnchorCatalog } from '../dist/anchor-catalog.js';
 import { resolveAnchorPromptFields } from '../dist/anchor-resolver.js';
+import { validateAnchor } from '../dist/anchor-store.js';
 
 const anchor = (id, name, outfits, selectedOutfitId, appearance = `${name} appearance`, aliases = []) =>
   ({ id, name, aliases, appearance, negative: `${name} negative`, outfits, selectedOutfitId, portrait: null, updatedAt: 0 });
@@ -57,4 +59,36 @@ test('a stored character name that begins with # keeps its legacy meaning', () =
 test('a deactivated # outfit keeps its weight syntax and the default outfit', () => {
   const { positive } = resolveAnchorPromptFields('@笑斌, 0::#森冠白蕾丝披风礼装::', anchors, []);
   assert.equal(positive, '笑斌 appearance, scale hunting gear, 0::white lace corset, white cape::');
+});
+
+const 水手服 = outfit('s1', '通用学生制服（水手服）', 'serafuku');
+const 灰姑娘 = anchor('cinderella', '灰姑娘', [outfit('club', '自调部制服', 'bunny')], 'shared:s1');
+
+test('a default that references a shared outfit wears that library\'s tags', () => {
+  const { positive } = resolveAnchorPromptFields('@灰姑娘', [灰姑娘], [水手服]);
+  assert.equal(positive, '灰姑娘 appearance, serafuku');
+});
+
+test('the catalog lists a shared default by its current tags', () => {
+  const catalog = formatAnchorCatalog([灰姑娘], [水手服]);
+  assert.match(catalog, /default = serafuku\n自调部制服 = bunny/);
+});
+
+test('#通用服装 still replaces a shared default without doubling the outfit', () => {
+  const { positive } = resolveAnchorPromptFields('@灰姑娘, #通用学生制服（水手服）', [灰姑娘], [水手服]);
+  assert.equal(positive, '灰姑娘 appearance, serafuku');
+});
+
+test('@角色:通用服装名 wears a shared outfit the character does not own', () => {
+  const { positive } = resolveAnchorPromptFields('@灰姑娘:通用学生制服（水手服）', [灰姑娘], [水手服]);
+  assert.equal(positive, '灰姑娘 appearance, serafuku');
+});
+
+test('a shared reference that is gone fails the draw like a missing owned outfit', () => {
+  assert.throws(() => resolveAnchorPromptFields('@灰姑娘', [灰姑娘], []), /选中的服装不存在/);
+});
+
+test('saving checks only the shape of a shared reference; an unknown owned id is still rejected', () => {
+  assert.equal(validateAnchor({ ...灰姑娘, portrait: null }).selectedOutfitId, 'shared:s1');
+  assert.throws(() => validateAnchor(anchor('stranger', '路人', [], 'missing')), /选中的服装不存在/);
 });

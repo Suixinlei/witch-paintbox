@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { unpack } from '../../../../packages/plugin-sifang/dist/service-protocol.js';
 import { serviceEnvironment } from '../../../../scripts/windows-environment.mjs';
 
 const env = await serviceEnvironment();
@@ -33,6 +34,14 @@ async function request(path, body) {
   const value = await response.json();
   if (!response.ok) throw Object.assign(new Error(value.error || `HTTP ${response.status}`), { status: response.status });
   return value;
+};
+// A default outfit may reference the shared library as shared:<id>; the list lives in the service config, so check it there.
+async function assertSharedOutfit(reference) {
+  const response = await fetch(new URL('/v1/config', base), { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) });
+  assert(response.ok, `Reading the shared outfit library failed: HTTP ${response.status}`);
+  const { blobs } = await unpack(await response.blob());
+  const outfits = JSON.parse(await blobs[0].text()).data.sharedOutfits ?? [];
+  assert(outfits.some(outfit => `shared:${outfit.id}` === reference), `Shared outfit is missing: ${reference}`);
 }
 const readCard = async id => {
   const result = await request('admin/risu/card', { id, withRevision: true });
@@ -85,7 +94,7 @@ function validate(anchors) {
       required(outfit.id, 'Outfit ID'); required(outfit.name, 'Outfit name'); required(outfit.tags, 'Outfit tags');
       assert(outfit.id.length <= 128 && !outfits.has(outfit.id) && outfit.tags.length <= 32768, 'Invalid or duplicate outfit'); outfits.add(outfit.id);
     }
-    assert(anchor.selectedOutfitId === '' || outfits.has(anchor.selectedOutfitId), 'Default outfit is missing');
+    assert(anchor.selectedOutfitId === '' || outfits.has(anchor.selectedOutfitId) || anchor.selectedOutfitId.startsWith('shared:'), 'Default outfit is missing');
   }
 }
 
@@ -145,7 +154,8 @@ async function main() {
         if (anchor.selectedOutfitId === outfit.id) anchor.selectedOutfitId = '';
       } else if (operation.op === 'set-default-outfit') {
         assert(typeof operation.outfitId === 'string', 'outfitId must be a string');
-        if (operation.outfitId) exact(anchor.outfits, operation.outfitId, 'Outfit');
+        if (operation.outfitId.startsWith('shared:')) await assertSharedOutfit(operation.outfitId);
+        else if (operation.outfitId) exact(anchor.outfits, operation.outfitId, 'Outfit');
         anchor.selectedOutfitId = operation.outfitId;
       } else if (operation.op === 'set-portrait') anchor.portrait = await portrait(operation.file);
       else if (operation.op === 'clear-portrait') anchor.portrait = null;
