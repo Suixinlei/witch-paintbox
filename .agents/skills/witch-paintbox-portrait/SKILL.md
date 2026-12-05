@@ -21,7 +21,7 @@ node .agents/skills/witch-paintbox-portrait/scripts/portrait.mjs <chaId> <人物
 node .agents/skills/witch-paintbox-portrait/scripts/portrait.mjs <chaId> <人物> outfit --save     # 服装人设图并存回画匣
 ```
 
-不写 `cardId` 时默认「学园重生」；人物可以写 id、别名或中文名。`outfit` 默认用人物的默认服装，`--outfit <服装id或名>` 可指定；加 `--save` 才存回画匣的人设图。加 `--preview` 只看提示词不出图。
+不写 `cardId` 时默认「学园重生」；人物可以写 id、别名或中文名。`outfit` 默认用人物的默认服装（默认服装是通用服装引用时跟着展开），`--outfit <服装id或名>` 可指定，也可以直接写全局通用服装的名字或 `#名字`（管理台「通用服装」，如 `--outfit 通用学生制服（水手服）`），不必先给人物加这条服装；人物服装 tags 里写 `#通用服装名` 的引用同样会展开成那套服装的 tags。加 `--save` 才存回画匣的人设图。加 `--preview` 只看提示词不出图。
 
 ## 不重复出图
 
@@ -51,7 +51,7 @@ node .agents/skills/witch-paintbox-portrait/scripts/portrait.mjs <chaId> <人物
 - 裸体各张加 `completely nude, nude`，负面加 `underwear, clothes`——不挂服装时模型会自己补内裤，所以要显式压掉。
 - 负面：卡绑定预设的 negative + 固定的角度/半身负面串 + 人物 `negative`。
 
-内置功能读的是全局激活的画师串，这里换成卡绑定的，因为用户要的是卡激活的那条。效果不对时改锚点再重出。
+画师串两边一致：管理台「生成角色图」2026-12-04 起也按卡绑定的预设取（规则在 `packages/plugin-sifang/src/portrait-artist.ts`；卡没绑定或绑定的预设已不存在时才沿用全局画师词，和正文配图一样），按钮下面那行写着这次用的是哪条。效果不对时改锚点再重出。
 
 脚本一次只发一个请求，遇到别的出图任务在跑会等它结束再发。卡没有绑定画师预设时脚本会停下，让用户先在管理台的 Risu 卡资料里绑定。
 

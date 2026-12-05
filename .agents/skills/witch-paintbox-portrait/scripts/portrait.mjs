@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // 给 Risu 单卡人物出人设图，直接调用魔女画匣服务。
-// 用法：node portrait.mjs <cardId> <人物id|别名|名> <nude|front|side|genitals|outfit> [--outfit <服装id|名>] [--save] [--preview] [--redraw] [--out <文件>]
+// 用法：node portrait.mjs <cardId> <人物id|别名|名> <nude|front|side|genitals|outfit> [--outfit <服装id|名|#通用服装名>] [--save] [--preview] [--redraw] [--out <文件>]
 //   nude      裸体全身，正视图 + 侧视图（两张）
 //   front     裸体全身正视图
 //   side      裸体全身侧视图
 //   genitals  下体图（只用于成年女性角色）
 //   outfit    服装人设图，默认用人物的默认服装；--save 把它存回画匣当人设图
+//             --outfit 也可以写全局通用服装（四方资料库）的名字或 #名字；人物服装 tags 里的 #通用服装名 同样会展开成那套服装的 tags
 //   --preview 只打印提示词，不出图
 //   --redraw  人物、锚点、服装都没变也重出（默认直接用 .local/portraits 里已出的图）
 // 出过的图存在 .local/portraits/<cardId>/<人物id>/ 并登记在该目录的 index.json。
@@ -94,22 +95,43 @@ if (!presetId) fail(`卡「${entry.card.name}」没有绑定画师预设，先�
 const config = await request('config', undefined, true);
 if (!config.ok) fail(`读服务配置失败：${config.text.slice(0, 200)}`);
 const { blobs } = await unpack(config.blob());
-const artist = JSON.parse(await blobs[0].text()).data.image.profiles.novelai.artists.find(item => item.id === presetId);
+const settings = JSON.parse(await blobs[0].text()).data;
+const artist = settings.image.profiles.novelai.artists.find(item => item.id === presetId);
 if (!artist) fail(`卡绑定的画师预设已不存在：${presetId}`);
 
-const anchorOutfit = selected => (selected ? anchor.outfits.find(item => [item.id, item.name].includes(selected)) : undefined);
+// 全局通用服装存在四方资料库（配置包 data.sharedOutfits），服务规划配图时按 #名字 解析；这里照样展开，不然 #名字 会原样发给生图接口。
+const sharedOutfits = Array.isArray(settings.sharedOutfits) ? settings.sharedOutfits : [];
+const sharedOutfit = selected => sharedOutfits.find(item => item.name === selected.replace(/^#/, '').trim());
+const expandShared = tags => tags.replace(/#[^\s,]+/g, token => {
+  const shared = sharedOutfit(token);
+  if (!shared) fail(`通用服装不存在：${token}`);
+  return shared.tags;
+});
+
+const anchorOutfit = selected => {
+  if (!selected) return undefined;
+  const owned = anchor.outfits.find(item => [item.id, item.name].includes(selected));
+  if (owned) return owned;
+  // 全局服装：人物的默认服装可以是引用（shared:<id>），--outfit 也可以直接写通用服装名或 #名字。
+  // 不要求人物自己有这条服装，id 冒充成 shared-<id> 只用来记档和起文件名。
+  const shared = selected.startsWith('shared:')
+    ? sharedOutfits.find(item => `shared:${item.id}` === selected)
+    : sharedOutfit(selected);
+  return shared ? { id: `shared-${shared.id}`, name: shared.name, tags: shared.tags } : undefined;
+};
 const plans = KINDS[kind].map(shot => {
   const { view, size, framing, extra, negative, nude, womenOnly } = SHOTS[shot];
   if (womenOnly && !/\b1girl\b/.test(anchor.appearance)) fail(`${anchor.name} 不是女性角色，不出下体图`);
   const chosen = shot === 'outfit' ? anchorOutfit(outfit === undefined ? anchor.selectedOutfitId : outfit) : undefined;
-  if (shot === 'outfit' && outfit && !chosen) fail(`人物 ${anchor.name} 没有服装：${outfit}`);
+  if (shot === 'outfit' && outfit && !chosen) fail(`人物 ${anchor.name} 没有服装，通用服装里也没有：${outfit}`);
+  const tags = chosen ? expandShared(chosen.tags) : undefined;
   // extra 接在人物外貌和服装之后（下体图的 pussy focus, facing viewer 要放在这个位置才管用）。
-  const positive = ['solo', framing, artist.positive, ...(nude ? ['completely nude, nude'] : []), anchor.appearance, chosen?.tags ?? '', extra ?? '']
+  const positive = ['solo', framing, artist.positive, ...(nude ? ['completely nude, nude'] : []), anchor.appearance, tags ?? '', extra ?? '']
     .map(part => part?.trim()).filter(Boolean).join(', ');
   return {
     shot, view, size, positive, character: anchor.name, preset: artist.name, framing,
     key: shot === 'outfit' ? `outfit-${chosen.id.replace(/[^\w.-]+/g, '_')}` : shot,
-    outfitId: chosen?.id, outfitTags: chosen?.tags, outfit: chosen ? chosen.name : nude ? '（裸体）' : '（不挂服装）',
+    outfitId: chosen?.id, outfitTags: tags, outfit: chosen ? chosen.name : nude ? '（裸体）' : '（不挂服装）',
     negative: [artist.negative, ...negative, anchor.negative, ...(nude ? ['underwear, clothes'] : [])].map(part => part?.trim()).filter(Boolean).join(', '),
   };
 });
@@ -134,7 +156,8 @@ const fileName = plan => {
 };
 
 for (const [index, plan] of plans.entries()) {
-  const existing = redraw ? undefined : history.find(item => item.fingerprint === fingerprint(plan));
+  // --redraw 过的图和旧图指纹相同，记录里会有多条，要取最新那张。
+  const existing = redraw ? undefined : history.findLast(item => item.fingerprint === fingerprint(plan));
   if (existing) {
     const { positive, negative, framing, fingerprint: _, ...reported } = plan;
     plans[index] = { ...existing };
@@ -174,5 +197,9 @@ if (save) {
   if (!operations) fail(`人物 ${anchor.name} 已不在卡里，人设图没有存回`);
   const opsFile = `${DIRECTORY}set-portrait.json`;
   await writeFile(opsFile, JSON.stringify({ cardId, revision: current.revision, operations }, null, 2));
-  console.log(execFileSync('node', [LIBRARY, 'apply', opsFile, '--apply'], { encoding: 'utf8' }).slice(0, 300));
+  let saved;
+  try { saved = execFileSync('node', [LIBRARY, 'apply', opsFile, '--apply'], { encoding: 'utf8' }); }
+  // 存回失败要报成结构化错误，不然外包脚本过滤输出时会把失败吞掉。
+  catch (error) { fail(`存回画匣失败：${String(error?.stderr ?? error?.message ?? error).slice(0, 300)}`); }
+  console.log(saved.slice(0, 300));
 }
