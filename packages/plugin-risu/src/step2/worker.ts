@@ -150,25 +150,51 @@ export function createWorker(deps: {
   function syncWorking() {
     state.working = state.composing || state.painting;
   }
+  // Every reply that needs planning asks the service at once; only painting takes turns.
+  const composing = new Map<GenerationJob, Promise<void>>();
+  let wake: (() => void) | undefined;
   async function drainComposer() {
-    if (state.composing || runtime.disposed) return;
+    if (runtime.disposed) return;
+    // A reply enqueued while the loop waits for results starts now, not after one of them returns.
+    if (state.composing) {
+      wake?.();
+      return;
+    }
     state.composing = true;
     syncWorking();
+    let storageFailed = false;
     try {
-      while (!runtime.disposed) {
-        const job = state.jobs.find(needsCompose);
-        if (!job) break;
+      while (!runtime.disposed && !storageFailed) {
+        const job = state.jobs.find(
+          (candidate) => !composing.has(candidate) && needsCompose(candidate),
+        );
+        if (!job) {
+          if (!composing.size) break;
+          await Promise.race([
+            ...composing.values(),
+            new Promise<void>((resolve) => {
+              wake = resolve;
+            }),
+          ]);
+          wake = undefined;
+          continue;
+        }
         runtime.status =
           "自动生图：" + job.source.character + " · " + job.source.chat;
         autoPaint();
-        try {
-          await composeWithService(job);
-          void drainPainter();
-        } catch (e) {
-          if (e instanceof AutomaticJobsStorageError) throw e;
-          await markAuto(job, { state: "error", error: errorText(e) });
-        }
-        autoPaint();
+        const task: Promise<void> = composeWithService(job)
+          .catch(async (e) => {
+            if (e instanceof AutomaticJobsStorageError) storageFailed = true;
+            else await markAuto(job, { state: "error", error: errorText(e) });
+          })
+          .finally(() => {
+            composing.delete(job);
+            autoPaint();
+          });
+        composing.set(job, task);
+        // A task only rejects when the error itself could not be saved.
+        task.catch(() => {});
+        void task.then(() => drainPainter());
       }
     } catch (e) {
       runtime.status = "本地自动任务保存失败：" + errorText(e);

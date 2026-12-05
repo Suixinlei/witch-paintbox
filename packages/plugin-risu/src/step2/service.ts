@@ -175,8 +175,9 @@ export function createGenerationService(deps: {
         changed = true;
       }
       if (job.state === "submitting") {
-        job.state = "uncertain";
-        job.error = "上次提交响应未保存，未自动重试以避免重复生图";
+        // The service keeps the picture made for this job's id and answers a repeat request with it.
+        job.state = "ready";
+        job.error = "";
         changed = true;
       }
     }
