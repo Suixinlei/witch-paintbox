@@ -20,7 +20,7 @@ Risu 存档侧的 skill（`risu-academy-add-character` 等）在相邻 Risu 仓�
 
 用户提到卡、加人、删人、条目、世界书、xp 等而不加定语时，默认指《学园重生》卡（chaId `c699b607-5be7-4a2f-9749-8304a53b3231`），不是《调教学园》（조교 아카데미）或其他卡。本项目内所有 skill 与规则都按这个默认执行。`add_character.py` 的 `--card` 默认值也是「学园重生」；只有用户点名《调教学园》等其他卡时才传 `--card`。
 
-卡内世界书（Risu 存档里的条目）的查看、修改、体检、备份对比与恢复用 Risu 仓库的 [risu-lorebook](../risu/.agents/skills/risu-lorebook/SKILL.md)（`python3 /mnt/d/Projects/risu/.agents/skills/risu-lorebook/scripts/lorebook.py`：读用 `list`／`show`／`grep`，改用 `apply <ops.json>`，默认演练、`--apply` 落盘），不为世界书写临时脚本。加人、删人的五处接线仍用 `risu-academy-add-character`。
+卡内世界书（Risu 存档里的条目）的查看、修改、体检、备份对比与恢复用 Risu 仓库的 [risu-lorebook](../risu/.agents/skills/risu-lorebook/SKILL.md)（`python3 /mnt/d/Projects/risu/.agents/skills/risu-lorebook/scripts/lorebook.py`：读用 `list`／`show`／`grep`，改用 `apply <ops.json>`，默认演练、`--apply` 落盘），不为世界书写临时脚本。加人、删人的五处接线仍用 `risu-academy-add-character`；卡有名册面板（聊天页右侧抽屉「名册」）时连名册一起改，名册的页签、头衔、简介的维护和重新渲染也用这个技能（`scripts/roster.py`），不写一次性生成器。
 
 聊天记录的查看用 [risu-recent-messages](../risu/.agents/skills/risu-recent-messages/SKILL.md)（同目录 `scripts/` 下的 `chats.py` 读 RisuAI 聊天，`story.py` 读四方世界那类 sifang-save 剧情存档），只读、不要求关页，不为读聊天写临时脚本；工具缺某个选项就给它补上并加测试，只有要**改**聊天内容时才用 `.local/` 下的一次性脚本。
 
