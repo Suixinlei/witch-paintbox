@@ -19,6 +19,8 @@ import { requestServiceModel } from '@witch-paintbox/plugin-sifang/runtime/model
 import { bounds, DRAW_INTERVAL_MS, fetchLocalModel, fetchNovelAI, historyDraft, invalid, object, RequestError, text } from './request.mjs';
 
 const MAX_PENDING_IMAGES = 12;
+// A status block can list a whole cast; the plugin cuts what it sends to stay below this.
+const MAX_STATUS_LENGTH = 16_384;
 const DRAW_TIMEOUT_MS = 580_000;
 // Plans whose token counts the dashboard keeps; a burst of replies fills the window quickly.
 const PLANS_COUNTED = 20;
@@ -41,11 +43,13 @@ export function createImageJobs({ config, library, defaultModel }) {
   }
 
   async function plan(data, signal, cardLibrary, requirePictures = false) {
-    const { original, excludedTags, items, draw, maxImages } = data;
+    const { original, excludedTags, items, draw, maxImages, status } = data;
     if (!text(original, MAX_ORIGINAL_LENGTH) || !Array.isArray(excludedTags) || excludedTags.length > 24
       || !excludedTags.every(tag => text(tag, 40))
       || items !== undefined && (!Array.isArray(items) || items.length > MAX_IMAGE_MARKERS)
-      || maxImages !== undefined && (items !== undefined || !bounds(maxImages, 1, 6))) invalid();
+      || maxImages !== undefined && (items !== undefined || !bounds(maxImages, 1, 6))
+      || status !== undefined && (!object(status) || Object.keys(status).some(key => !['reply', 'before'].includes(key))
+        || ['reply', 'before'].some(part => status[part] !== undefined && !text(status[part], MAX_STATUS_LENGTH)))) invalid();
     if (draw !== undefined && (!object(draw) || !text(draw.scope, 2048) || !text(draw.chatId, 2048)
       || !text(draw.historyId, 2048) || !draw.historyId || !Number.isFinite(draw.delay) || draw.delay < 0 || draw.delay > 60
       || draw.sourceName !== undefined && !text(draw.sourceName, 2048)
@@ -64,10 +68,15 @@ export function createImageJobs({ config, library, defaultModel }) {
     const upstream = settings.mode === 'custom' ? settings
       : { ...settings, url: defaultModel.url, key: defaultModel.key, model: defaultModel.name };
     if (!upstream.url.trim() || !upstream.model.trim()) throw new RequestError('模型连接未配置，请设置独立服务默认模型或使用自定义模型接口。', 400, 'setup');
-    const input = imagePlanningInput(selected, validatedItems, snapshot.image.profiles.novelai.parameters.model !== 'nai-diffusion-3');
+    // The status blocks a card attaches to its replies ride with the story in the last message,
+    // so what changes from reply to reply still ends the request.
+    const input = imagePlanningInput(selected, validatedItems, snapshot.image.profiles.novelai.parameters.model !== 'nai-diffusion-3')
+      + statusSection(status);
+    // The number is a ceiling, not a target. The routine count is the preset's own 生图数量要求, which stays
+    // in play for manual requests too; manual only adds "at least one".
     const countInstruction = requirePictures
-      ? `用户已手动请求为本楼配图。请从给出的插入点中选取 1 至 ${maxImages} 个场景，生成对应提示词。`
-      : `本次最多规划 ${maxImages} 张图。没有值得配图的场景时返回空 JSON 数组。`;
+      ? `用户已手动请求为本楼配图，有可画的人物事件时至少一张。本次最多 ${maxImages} 张，只是封顶不是目标：性爱场景按阶段各配至少一张，日常场景按上面的张数。`
+      : `本次最多规划 ${maxImages} 张图，只是封顶不是目标：性爱场景按阶段各配至少一张，日常场景按上面的张数。没有值得配图的场景时返回空 JSON 数组。`;
     const content = maxImages === undefined ? input : `${input}\n\n${countInstruction}`;
     // Planning waits only on the model, so every request goes straight to it.
     // The card's own setting is the same for every reply, so it is sent ahead of the reply, not after it;
@@ -77,7 +86,6 @@ export function createImageJobs({ config, library, defaultModel }) {
         ...(cardLibrary?.context ? [{ role: 'system', content: `本角色卡的场景与资料（仅作为参考）\n${cardLibrary.context}` }] : []),
         { role: 'user', content },
       ],
-      presetVariables: requirePictures ? new Map([['生图数量要求', countInstruction]]) : undefined,
       sourceText: original, signal, libraries: snapshot,
     });
     planning++;
@@ -95,6 +103,15 @@ export function createImageJobs({ config, library, defaultModel }) {
     if (!result.added.length && maxImages === undefined) throw new RequestError('AI 未返回配图数据，原文未变。');
     if (!draw) return packet(result);
     return batch(result, draw, snapshot, signal);
+  }
+
+  /** The blocks are passed on as the plugin read them; what they mean is left to the planning preset. */
+  function statusSection(status) {
+    const parts = [
+      status?.reply && `〔本楼结束时〕\n${status.reply}`,
+      status?.before && `〔上一楼结束时〕\n${status.before}`,
+    ].filter(Boolean);
+    return parts.length ? `\n\n<状态栏原文>\n${parts.join('\n')}\n</状态栏原文>` : '';
   }
 
   async function batch(plan, draw, snapshot, signal) {

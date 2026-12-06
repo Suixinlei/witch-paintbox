@@ -667,8 +667,28 @@ test('standalone service plans once, returns a binary image once and keeps histo
     const missing = await send('plan', manual, risu);
     assert.equal(missing.status, 422);
     assert.match((await missing.json()).error, /保留原有图片/);
-    assert.match(JSON.stringify(calls.at(-1).body.tools), /选取 1 至 1 个场景/);
-    assert.doesNotMatch(JSON.stringify(calls.at(-1).body.tools), /可跳过配图/);
+    // A manual request keeps the preset's own count rule and only adds "at least one".
+    assert.match(JSON.stringify(calls.at(-1).body.tools), /手动请求为本楼配图，有可画的人物事件时至少一张。本次最多 1 张，只是封顶不是目标：性爱场景按阶段各配至少一张，日常场景按上面的张数。/);
+    assert.match(JSON.stringify(calls.at(-1).body.tools), /可跳过配图/);
+    assert.doesNotMatch(JSON.stringify(calls.at(-1).body.tools), /1 至 1 个场景/);
+    // A card's status blocks follow the story inside the last message, so the reused prefix is untouched.
+    const story = '角色走进庭院';
+    const escaped = value => JSON.stringify(value).slice(1, -1);
+    const statusPlan = status => ({ original, excludedTags: [], risu: { cardId: 'card-0', automatic: true }, ...(status === undefined ? {} : { status }) });
+    assert.equal((await send('plan', statusPlan(undefined), risu)).status, 200);
+    const bare = JSON.stringify(calls.at(-1).body.tools);
+    const replyStatus = '<statusData>c|varId:phoebe|equipment:婚纱、白头纱</statusData>';
+    const earlierStatus = '<statusData>c|varId:phoebe|equipment:教士服</statusData>';
+    assert.equal((await send('plan', statusPlan({ reply: replyStatus, before: earlierStatus }), risu)).status, 200);
+    const withStatus = JSON.stringify(calls.at(-1).body.tools);
+    assert.equal(withStatus.slice(0, withStatus.indexOf(story)), bare.slice(0, bare.indexOf(story)));
+    assert.ok(withStatus.includes(escaped(`</角色站位协议>\n\n<状态栏原文>\n〔本楼结束时〕\n${replyStatus}\n〔上一楼结束时〕\n${earlierStatus}\n</状态栏原文>\n\n本次最多规划 1 张图`)));
+    assert.equal((await send('plan', statusPlan({ before: earlierStatus }), risu)).status, 200);
+    assert.ok(JSON.stringify(calls.at(-1).body.tools).includes(escaped(`\n\n<状态栏原文>\n〔上一楼结束时〕\n${earlierStatus}\n</状态栏原文>\n\n本次最多规划`)));
+    const beforeMalformed = calls.length;
+    for (const status of ['c|varId:phoebe', { reply: 7 }, { during: 'x' }, { reply: 'x'.repeat(16_385) }])
+      assert.equal((await send('plan', statusPlan(status), risu)).status, 400);
+    assert.equal(calls.length, beforeMalformed, 'a malformed status never reaches the model');
     emptyPlan = false;
     await stop();
     await start();

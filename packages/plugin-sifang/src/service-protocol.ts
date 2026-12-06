@@ -29,6 +29,8 @@ export interface ServicePlanRequest {
   items?: readonly IllustrationItem[];
   maxImages?: number;
   draw?: { scope: string; chatId: string; historyId: string; sourceName?: string; delay: number; dynamicSize?: boolean };
+  /** Status blocks the card attaches to a reply: `reply` closes this reply, `before` closed the previous one. */
+  status?: { reply?: string; before?: string };
 }
 export interface ServicePicture {
   start: number;
