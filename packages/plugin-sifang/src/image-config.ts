@@ -1,12 +1,13 @@
 import { isServiceEditor } from './service-client.js';
 import { flushServiceConfig } from './service-config.js';
 import { isSifangEnvironment } from './sifang-host.js';
-import { loadImageSettings, saveImageSettings, type ImageSettings } from './image-settings.js';
+import { ARTIST_PREVIEW_COUNT, ARTIST_PREVIEW_DATA_LIMIT, ARTIST_PREVIEW_EDGE, loadImageSettings, saveImageSettings, type ImageSettings } from './image-settings.js';
 import { imageSettingsView } from './image-view.js';
 import { NAI_SIZE_PRESETS, validateImageConnection, type ImageConnection } from './novelai.js';
 import { VibePanel } from './vibe-panel.js';
 import { generateConfiguredImage } from './image-provider.js';
-import { imageFileExtension } from './raster-image.js';
+import { MAX_IMAGE_BYTES } from './image-bytes.js';
+import { imageFileExtension, readRasterImage } from './raster-image.js';
 import { imageChatContext } from './chat-host.js';
 import { saveImageHistory, notifyImageHistorySaved, onImageHistoryChanged, type ImageHistoryEntry } from './image-history.js';
 import { createImageGallery } from './image-gallery.js';
@@ -23,6 +24,28 @@ const OFFICIAL_NAME = 'NovelAI 官方';
 
 function newId(): string {
   return `${Date.now().toString(36)}-${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
+}
+
+async function encodeArtistPreview(file: File, signal: AbortSignal): Promise<string> {
+  if (file.size > MAX_IMAGE_BYTES) throw new Error('例图不能超过 32 MiB。');
+  const { blob } = await readRasterImage(new Uint8Array(await file.arrayBuffer()), signal);
+  const bitmap = await createImageBitmap(blob);
+  try {
+    signal.throwIfAborted();
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('当前浏览器无法处理例图。');
+    for (const edge of [ARTIST_PREVIEW_EDGE, 640, 480, 320]) {
+      const ratio = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+      canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const source = canvas.toDataURL('image/webp', 0.8);
+      if (!source.startsWith('data:image/webp;')) throw new Error('当前浏览器无法编码 WebP 例图。');
+      if (source.length <= ARTIST_PREVIEW_DATA_LIMIT) return source;
+    }
+    throw new Error('无法将例图压缩到存储限制内。');
+  } finally { bitmap.close(); }
 }
 
 export class ImageConfig {
@@ -299,6 +322,23 @@ export class ImageConfig {
   private async select(event: Event): Promise<void> {
     if (this.writing) return;
     const field = event.target;
+    if (field instanceof HTMLInputElement && field.dataset.field === 'artistPreviews') {
+      const files = Array.from(field.files ?? []);
+      field.value = '';
+      if (!files.length || !this.listeners) return;
+      const { signal } = this.listeners;
+      try {
+        await this.write(async () => {
+          const settings = this.settings!;
+          const existing = settings.artists.find(item => item.id === settings.activeArtistId)?.previews ?? [];
+          if (existing.length + files.length > ARTIST_PREVIEW_COUNT) throw new Error(`每套画师串最多添加 ${ARTIST_PREVIEW_COUNT} 张例图。`);
+          const previews = [...existing];
+          for (const file of files) previews.push(await encodeArtistPreview(file, signal));
+          await this.saveArtistPreviews(previews, '例图已保存。');
+        });
+      } catch (error) { this.message('artist', (error as Error).message, true); }
+      return;
+    }
     if (!(field instanceof HTMLSelectElement)) return;
     const settings = this.settings!;
     if (field.dataset.field === 'sizePreset') {
@@ -375,6 +415,14 @@ export class ImageConfig {
           break;
         }
         case 'save-artist': case 'update-artist': case 'delete-artist': await this.write(() => this.saveArtist(action)); break;
+        case 'view-artist-preview': this.openArtistPreview(target); break;
+        case 'close-artist-preview': this.container?.querySelector<HTMLDialogElement>('[data-artist-preview-dialog]')?.close(); break;
+        case 'remove-artist-preview': await this.write(async () => {
+          const settings = this.settings!;
+          const previews = settings.artists.find(item => item.id === settings.activeArtistId)?.previews ?? [];
+          const index = Number(target.closest('button')?.dataset.index);
+          if (previews[index]) await this.saveArtistPreviews(previews.filter((_, at) => at !== index), '例图已移除。');
+        }); break;
         case 'generate': void this.generate(); break;
         case 'preview-output': this.openPreview(); break;
         case 'cancel-generation': this.request?.abort(); break;
@@ -427,7 +475,7 @@ export class ImageConfig {
       if (settings.artists.some(item => item.id !== id && item.name === name)) {
         throw new Error('已有同名配置，请使用“更新”，或填写其他名称后保存。');
       }
-      const preset = { id, name, positive: settings.positive, negative: settings.negative };
+      const preset = { ...(action === 'update-artist' ? current : undefined), id, name, positive: settings.positive, negative: settings.negative };
       next = {
         ...settings, activeArtistId: id,
         artists: action === 'update-artist' ? settings.artists.map(item => item.id === id ? preset : item) : [...settings.artists, preset],
@@ -440,6 +488,41 @@ export class ImageConfig {
     else this.artistName = this.artistName.trim();
     this.render();
     this.message('artist', action === 'delete-artist' ? '配置已删除，当前填写的提示词仍保留。' : '配置已保存。');
+  }
+
+  private async saveArtistPreviews(previews: string[], message: string): Promise<void> {
+    const settings = this.settings!;
+    if (!settings.activeArtistId) throw new Error('请先保存或选择画师配置。');
+    const next = { ...settings, artists: settings.artists.map(item => item.id === settings.activeArtistId
+      ? { ...item, previews: previews.length ? previews : undefined } : item) };
+    await saveImageSettings(next);
+    if (isServiceEditor()) await flushServiceConfig();
+    this.settings = next;
+    this.render();
+    const details = this.container?.querySelector<HTMLDetailsElement>('[data-artist-previews]');
+    if (details) {
+      details.open = true;
+      details.querySelector('summary')?.focus();
+    }
+    this.message('artist', message);
+  }
+
+  private openArtistPreview(target: Element): void {
+    const thumbnail = target.closest('button')?.querySelector('img');
+    if (!thumbnail || !this.container) return;
+    let dialog = this.container.querySelector<HTMLDialogElement>('[data-artist-preview-dialog]');
+    if (!dialog) {
+      const template = this.container.querySelector<HTMLTemplateElement>('[data-artist-preview-template]')!;
+      const preview = template.content.querySelector('dialog')!.cloneNode(true) as HTMLDialogElement;
+      this.container.append(preview);
+      preview.addEventListener('close', () => preview.remove(), { once: true });
+      dialog = preview;
+    }
+    if (dialog.open) return;
+    const image = dialog.querySelector('img')!;
+    image.src = thumbnail.src;
+    image.alt = thumbnail.alt;
+    dialog.showModal();
   }
 
   private validParameters(): boolean {

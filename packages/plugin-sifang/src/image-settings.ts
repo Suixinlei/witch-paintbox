@@ -26,6 +26,22 @@ export interface ArtistPreset {
   name: string;
   positive: string;
   negative: string;
+  previews?: string[];
+  previewOnly?: true;
+}
+
+export const ARTIST_PREVIEW_COUNT = 8;
+export const ARTIST_PREVIEW_EDGE = 800;
+export const ARTIST_PREVIEW_DATA_LIMIT = 128 * 1024;
+
+function artistPreviews(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > ARTIST_PREVIEW_COUNT) invalid();
+  return value.map(item => {
+    const source = text(item, ARTIST_PREVIEW_DATA_LIMIT);
+    if (!/^data:image\/webp;base64,UklGR[A-Za-z0-9+/]+={0,2}$/.test(source)
+      || (source.length - 'data:image/webp;base64,'.length) % 4 !== 0) invalid();
+    return source;
+  });
 }
 
 export interface ImageSettings {
@@ -149,11 +165,16 @@ export function validateImageSettings(value: unknown): ImageSettings {
   });
   const artists = profiles(source.artists, value => {
     const item = record(value);
+    const positive = text(item.positive), negative = text(item.negative);
+    const previews = item.previews === undefined ? undefined : artistPreviews(item.previews);
+    if (item.previewOnly !== undefined && (item.previewOnly !== true || !previews?.length || positive || negative)) invalid();
     return {
       id: text(item.id, 128, true),
       name: text(item.name, 128, true),
-      positive: text(item.positive),
-      negative: text(item.negative),
+      positive,
+      negative,
+      ...(previews?.length ? { previews } : {}),
+      ...(item.previewOnly === true ? { previewOnly: true as const } : {}),
     };
   });
   return {
@@ -165,7 +186,7 @@ export function validateImageSettings(value: unknown): ImageSettings {
     positive: text(source.positive),
     negative: text(source.negative),
     artists,
-    activeArtistId: selectedId(source.activeArtistId, artists),
+    activeArtistId: selectedId(source.activeArtistId, artists.filter(item => !item.previewOnly)),
   };
 }
 

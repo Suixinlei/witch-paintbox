@@ -1,4 +1,5 @@
 import { isServiceEditor } from './service-client.js';
+import { ARTIST_PREVIEW_COUNT } from './image-settings.js';
 import { NAI_MODELS, NAI_SAMPLERS, NAI_SCHEDULES, NAI_SIZE_PRESETS } from './novelai.js';
 import { getHostStore } from './host-storage.js';
 import { getSyncApiKeys } from './host-settings.js';
@@ -15,8 +16,25 @@ function numberField(name, label, value, min, max, step = 1, title = '') {
     <span>${label}</span><input type="number" data-parameter="${name}" value="${escape(value)}" min="${min}" max="${max}" step="${step}" required>
   </label>`;
 }
+function artistPreviews(preset, editable) {
+    const images = preset.previews ?? [];
+    const label = editable ? '预览例图' : preset.name;
+    return `<details class="artist-previews" data-artist-previews="${escape(preset.id)}">
+    <summary>${escape(label)} · ${images.length} 张</summary>
+    ${images.length ? `<div class="artist-preview-grid">${images.map((url, index) => `
+      <div>
+        <button class="artist-preview-tile" type="button" data-action="view-artist-preview" data-index="${index}" aria-label="放大${escape(preset.name)}第 ${index + 1} 张例图">
+          <img src="${escape(url)}" loading="lazy" decoding="async" alt="${escape(preset.name)}例图 ${index + 1}">
+        </button>
+        ${editable ? `<button class="text-button" type="button" data-action="remove-artist-preview" data-index="${index}" aria-label="移除第 ${index + 1} 张例图">移除</button>` : ''}
+      </div>`).join('')}</div>` : '<p class="config-status">此画师串暂无例图。</p>'}
+    ${editable && images.length < ARTIST_PREVIEW_COUNT ? `<label class="config-field artist-preview-upload"><span>添加例图</span><input type="file" data-field="artistPreviews" accept="image/png,image/jpeg,image/webp" multiple></label>` : ''}
+  </details>`;
+}
 export function imageSettingsView(settings, state) {
     const { connection, parameters } = settings;
+    const artist = settings.artists.find(item => item.id === settings.activeArtistId);
+    const referenceOnly = settings.artists.filter(item => item.previewOnly);
     const serviceName = 'NAI';
     const sizePreset = NAI_SIZE_PRESETS.find(item => item.width === parameters.width && item.height === parameters.height)?.value ?? 'custom';
     return `<div class="image-settings">
@@ -108,7 +126,7 @@ export function imageSettingsView(settings, state) {
         <label class="config-field"><span>负面提示词</span><textarea data-field="negative" rows="3" maxlength="65536" spellcheck="false">${escape(settings.negative)}</textarea></label>
       </div>
       <div class="artist-presets">
-        <label class="config-field"><span>画师配置</span><select data-field="artistPreset"><option value="">草稿</option>${options(settings.artists.map(item => ({ value: item.id, label: item.name })), settings.activeArtistId)}</select></label>
+        <label class="config-field"><span>画师配置</span><select data-field="artistPreset"><option value="">草稿</option>${options(settings.artists.filter(item => !item.previewOnly).map(item => ({ value: item.id, label: item.name })), settings.activeArtistId)}</select></label>
         <label class="config-field"><span>配置名称</span><input type="text" data-field="artistName" value="${escape(state.artistName)}" maxlength="128" autocomplete="off"></label>
       </div>
       <div class="artist-actions">
@@ -116,6 +134,12 @@ export function imageSettingsView(settings, state) {
         <button type="button" class="text-button" data-action="update-artist"${settings.activeArtistId ? '' : ' disabled'}>更新</button>
         <button type="button" class="text-button" data-action="delete-artist"${settings.activeArtistId ? '' : ' disabled'}>删除</button>
       </div>
+      ${artist ? artistPreviews(artist, true) : ''}
+      ${referenceOnly.length ? `<section class="artist-references" aria-label="仅例图"><h3 class="subsection-title">仅例图</h3>${referenceOnly.map(item => artistPreviews(item, false)).join('')}</section>` : ''}
+      <template data-artist-preview-template><dialog class="artist-preview-dialog" aria-label="画师串例图" data-artist-preview-dialog>
+        <div class="artist-preview-dialog-actions"><button type="button" class="text-button" data-action="close-artist-preview" autofocus>关闭预览</button></div>
+        <img alt="">
+      </dialog></template>
       <p class="config-status" data-artist-status role="status"></p>
     </section>
 

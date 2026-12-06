@@ -25,7 +25,7 @@ const pages = [
   { id: 'image', scope: 'global', title: '生图 API 与参数', editor: true,
     description: '绘图服务的连接、密钥、模型与采样参数。四方与 Risu 生图共用。' },
   { id: 'artists', scope: 'global', title: '画师词与试绘', editor: true,
-    description: '画师预设的正面与负面提示词，并用当前配置试画一张。Risu 角色卡在「角色卡」页选用这里的预设。' },
+    description: '查看画师串的例图、编辑提示词或试绘。Risu 角色卡可以选用这里的全局预设。' },
   { id: 'model', scope: 'global', title: '模型连接', editor: true,
     description: '读正文、写配图提示词的模型接口，四方与 Risu 共用。' },
   { id: 'prompts', scope: 'global', title: '正文处理 Prompt', editor: true,

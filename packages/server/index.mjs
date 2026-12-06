@@ -141,7 +141,7 @@ async function route(req, res, signal, isRisu) {
   if (req.method === 'GET' && path === '/v1/risu/preferences') return sendJson(res, risu.snapshot().preferences);
   if (req.method === 'GET' && path === '/v1/admin/risu/artist-presets') {
     const image = config.snapshot()?.image;
-    return sendJson(res, { novelai: (image?.profiles.novelai.artists ?? []).map(({ id, name }) => ({ id, name })) });
+    return sendJson(res, { novelai: (image?.profiles.novelai.artists ?? []).filter(item => !item.previewOnly).map(({ id, name }) => ({ id, name })) });
   }
   if (req.method === 'GET' && path === '/v1/admin/risu') {
     const { revision, preferences, cards } = risu.snapshot();

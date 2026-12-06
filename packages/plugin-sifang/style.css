@@ -517,6 +517,19 @@ input[type="checkbox"] { flex: 0 0 auto; width: 18px; height: 18px; accent-color
 .artist-fields { display: grid; gap: 20px; }
 .artist-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-top: 24px; padding-top: 18px; border-top: 1px dashed #96723b26; }
 .artist-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 -12px; }
+.artist-previews, .artist-references { margin-top: 18px; }
+.artist-previews summary { cursor: pointer; padding: 10px 0; }
+.artist-preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 12px; }
+.artist-preview-tile { display: block; width: 100%; padding: 0; border: 0; border-radius: 8px; background: transparent; cursor: zoom-in; }
+.artist-preview-tile img { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: contain; border-radius: inherit; }
+.artist-preview-grid .text-button { min-height: 44px; }
+.artist-previews summary:focus-visible, .artist-preview-tile:focus-visible, .artist-preview-dialog button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.artist-preview-upload { margin-top: 12px; }
+.artist-preview-upload input { max-width: 100%; }
+.artist-preview-dialog { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); padding: 12px; border: 0; border-radius: 12px; color: CanvasText; background: Canvas; }
+.artist-preview-dialog::backdrop { background: #000b; }
+.artist-preview-dialog-actions { display: flex; justify-content: flex-end; }
+.artist-preview-dialog img { display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 92px); object-fit: contain; }
 .generation-area { margin-top: 32px; padding-top: 20px; border-top: 1px solid #96723b2b; }
 .generation-trigger {
   display: flex;
