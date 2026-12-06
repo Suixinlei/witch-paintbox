@@ -22,6 +22,8 @@ Risu 存档侧的 skill（`risu-academy-add-character` 等）在相邻 Risu 仓�
 
 卡内世界书（Risu 存档里的条目）的查看、修改、体检、备份对比与恢复用 Risu 仓库的 [risu-lorebook](../risu/.agents/skills/risu-lorebook/SKILL.md)（`python3 /mnt/d/Projects/risu/.agents/skills/risu-lorebook/scripts/lorebook.py`：读用 `list`／`show`／`grep`，改用 `apply <ops.json>`，默认演练、`--apply` 落盘），不为世界书写临时脚本。加人、删人的五处接线仍用 `risu-academy-add-character`。
 
+聊天记录的查看用 [risu-recent-messages](../risu/.agents/skills/risu-recent-messages/SKILL.md)（同目录 `scripts/` 下的 `chats.py` 读 RisuAI 聊天，`story.py` 读四方世界那类 sifang-save 剧情存档），只读、不要求关页，不为读聊天写临时脚本；工具缺某个选项就给它补上并加测试，只有要**改**聊天内容时才用 `.local/` 下的一次性脚本。
+
 # 写卡语言
 
 往角色卡里写设定（世界书条目、卡面字段的设定文字）一律用**日文**，不写中文正文。人名保持中文（如「海伦」「达莉娅」「露琪亚」），引用条目名时也用条目原名（如「教育课程」「学园日程」「校规」），都沿用卡里已有的写法；不把人名改成片假名或日语汉字名。开场白、角色列表、面板字段值按各条目原有语言，不在此列。草稿和预演脚本里的日文同样遵守，写入前检查新增文字里没有中文句子；`lorebook.py apply` 内置这项检查（写进日文条目的新增文字里有不在白名单的非 JIS 汉字就拦下）。
