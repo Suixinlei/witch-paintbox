@@ -13,6 +13,13 @@ export const clean = (value = "") =>
     .replace(/<statusData\b[^>]*>[\s\S]*$/gi, "")
     .replace(/<img=[^>]*>/gi, "")
     .trim();
+/** The service takes no more of a reply's status blocks; a longer one is cut, not refused. */
+const statusLimit = 16_000;
+/** The status blocks a raw reply closes, one per line; undefined when it carries none. */
+export const statusBlocks = (raw: string): string | undefined => {
+  const blocks = raw.match(/<statusData\b[^>]*>[\s\S]*?<\/statusData\s*>/gi);
+  return blocks?.length ? blocks.join("\n").slice(0, statusLimit) : undefined;
+};
 export const statusLabel: Record<string, string> = {
   pending: "等待处理",
   ready: "提示词已保存",

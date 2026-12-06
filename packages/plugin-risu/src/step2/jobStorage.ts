@@ -2,7 +2,7 @@ import type { GenerationJob } from "../domain/types";
 import type { Storage } from "../shared/storage";
 import { digestHex } from "../shared/webcrypto";
 
-type JobContext = Pick<GenerationJob, "pair">;
+type JobContext = Pick<GenerationJob, "pair" | "statusBefore">;
 /** Snapshots written before 2.6.0 also carry the plugin's local settings of that time. */
 type StoredContext = JobContext & { settings?: unknown };
 type StoredJob = Omit<GenerationJob, keyof JobContext> & { contextRef: string };
@@ -83,12 +83,15 @@ function createJobStorage(storage: Storage) {
                 storage.read<StoredContext>(filename(ref)),
               );
               if (!stored)
-                throw new Error(
-                  "魔女画匣任务的正文快照缺失，原任务文件已保留",
-                );
-              // Only the reply is read. A snapshot that also holds settings stays
-              // in use under its own name, so nothing is rewritten or orphaned.
-              contexts.set(ref, { pair: stored.pair });
+                throw new Error("魔女画匣任务的正文快照缺失，原任务文件已保留");
+              // Only the reply and the status before it are read. A snapshot that also holds
+              // settings stays in use under its own name, so nothing is rewritten or orphaned.
+              contexts.set(ref, {
+                pair: stored.pair,
+                ...(stored.statusBefore === undefined
+                  ? {}
+                  : { statusBefore: stored.statusBefore }),
+              });
               references.set(JSON.stringify(contexts.get(ref)), ref);
               committed.add(ref);
             }),
@@ -100,8 +103,9 @@ function createJobStorage(storage: Storage) {
     async write(jobs: GenerationJob[]) {
       try {
         const rows: StoredJob[] = [];
-        for (const { pair, ...job } of jobs) {
-          const context: JobContext = { pair };
+        for (const { pair, statusBefore, ...job } of jobs) {
+          const context: JobContext =
+            statusBefore === undefined ? { pair } : { pair, statusBefore };
           const serialized = JSON.stringify(context);
           let ref = references.get(serialized);
           if (!ref) {

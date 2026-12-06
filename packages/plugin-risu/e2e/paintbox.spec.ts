@@ -39,9 +39,26 @@ const requests = async (page: Page, path: string) =>
         (call.payload as { body: Record<string, unknown> }).body as {
           original?: string;
           risu?: { cardId: string; automatic: boolean };
+          status?: { reply?: string; before?: string };
           input?: { scene?: string };
         },
     );
+
+/** The stored pictures the plugin read back from the service's history. */
+const readBacks = async (page: Page) =>
+  (await snapshot(page)).calls
+    .filter(
+      (call) =>
+        call.kind === "paintbox" &&
+        (call.payload as { path: string }).path === "/v1/history/image",
+    )
+    .map((call) => {
+      const request = call.payload as {
+        retainResult: boolean;
+        body: { id: string };
+      };
+      return { id: request.body.id, retained: request.retainResult };
+    });
 
 /** Where the mock plans its two pictures, as offsets into the raw reply. */
 const boatPlan: [number, number] = [line.length + 2, reply.length];
@@ -53,7 +70,7 @@ async function mockService(page: Page, planned = boatPlan) {
       return route.fulfill({ json: { version: 3, revision: "configured" } });
     if (endpoint === "preferences")
       return route.fulfill({ json: { enabled: true } });
-    // A whole-reply batch attaches every picture at once, so earlier ones are read back.
+    // A picture that attaches without the asset kept at drawing time is read back from the history.
     if (endpoint === "image") {
       const { id } = route.request().postDataJSON();
       return route.fulfill({
@@ -134,9 +151,17 @@ test("Risu automatically draws every planned image once and attaches them after 
   });
   expect(second).toMatchObject({ awaitingClick: false, state: "complete" });
   const state = await snapshot(page);
+  // Only work that must not run twice stays in the host's small table of kept requests.
+  const repeatable = new Set(["/v1/history/image", "/v1/risu/portraits"]);
   for (const call of state.calls.filter(({ kind }) => kind === "paintbox")) {
-    const request = call.payload as { method: string; retainResult: boolean };
-    expect(request.retainResult).toBe(request.method === "POST");
+    const request = call.payload as {
+      path: string;
+      method: string;
+      retainResult: boolean;
+    };
+    expect(request.retainResult).toBe(
+      request.method === "POST" && !repeatable.has(request.path),
+    );
   }
   expect(state.attachments[0]).toMatchObject({
     expectedRawMessageText: reply,
@@ -209,6 +234,8 @@ test("only the story reaches planning when a preset wraps it in other blocks", a
   ]);
   expect(original).toHaveLength(endOf(pines));
   expect(original.indexOf(line)).toBe(outlined.indexOf(line));
+  // A status block the reply never closes is dropped with the rest of it.
+  expect(plan?.status).toBeUndefined();
   expect((await snapshot(page)).attachments[0]).toMatchObject({
     expectedRawMessageText: outlined,
     images: [
@@ -220,6 +247,114 @@ test("only the story reaches planning when a preset wraps it in other blocks", a
         path: "",
       },
     ],
+  });
+});
+
+test("the status blocks of a reply and of the reply before it reach planning beside the story", async ({
+  page,
+}) => {
+  const pines = "The pines reflect in the water.";
+  const replyStatus =
+    "<statusData>c|varId:phoebe|equipment:婚纱、白头纱</statusData>";
+  const earlierStatus =
+    "<statusData>c|varId:phoebe|equipment:教士服</statusData>";
+  const wrapped = [line, pines, replyStatus].join("\r\n");
+  const endOf = (text: string) => wrapped.indexOf(text) + text.length;
+  await mockService(page, [endOf(line) + 2, endOf(pines)]);
+  await installFixture(page);
+  await page.evaluate(
+    ({ reply, earlier }) => window.harness.emitRaw(reply, "reply-1", earlier),
+    { reply: wrapped, earlier: "OLDER_ASSISTANT\r\n" + earlierStatus },
+  );
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  // The story is unchanged and the status blocks travel beside it, never inside it.
+  const first = (await requests(page, "/v1/plan"))[0];
+  const planned = first?.original ?? "";
+  expect(planned.split("\r\n").filter((row) => row.trim())).toEqual([
+    line,
+    pines,
+  ]);
+  expect(first?.status).toEqual({ reply: replyStatus, before: earlierStatus });
+  // The saved context keeps the earlier status next to the reply.
+  const files = await page.evaluate(() => window.harness.rawSnapshot().files);
+  const snapshots = Object.keys(files).filter((name) =>
+    name.startsWith("automatic-context-"),
+  );
+  expect(snapshots.length).toBeGreaterThan(0);
+  for (const name of snapshots)
+    expect(JSON.parse(files[name]).statusBefore).toBe(earlierStatus);
+  // A request made by hand carries only the display text and reads both back from the chat.
+  const result = await page.evaluate(() =>
+    window.harness.request("replace", true),
+  );
+  expect(result).toMatchObject({ accepted: true });
+  await expect
+    .poll(async () => (await requests(page, "/v1/plan")).length)
+    .toBe(2);
+  expect((await requests(page, "/v1/plan"))[1]?.status).toEqual({
+    reply: replyStatus,
+    before: earlierStatus,
+  });
+});
+
+test("a plan that waits for a reload still carries the earlier status saved with its reply", async ({
+  page,
+}) => {
+  const earlierStatus =
+    "<statusData>c|varId:phoebe|equipment:教士服</statusData>";
+  const prose = [line, "The pines reflect in the water."].join("\r\n\r\n");
+  await mockService(page, [line.length + 2, prose.length]);
+  await installFixture(page);
+  await page.evaluate(
+    async ({ prose, earlierStatus }) => {
+      const ref = "c".repeat(64);
+      await window.risuai.writeServerFile(
+        "automatic-context-" + ref,
+        JSON.stringify({
+          pair: {
+            userMessage: "USER",
+            assistantMessage: prose,
+            rawAssistantMessage: prose,
+          },
+          statusBefore: earlierStatus,
+        }),
+      );
+      await window.risuai.writeServerFile(
+        "automatic-jobs",
+        JSON.stringify({
+          version: 2,
+          jobs: [
+            {
+              id: "waiting-0",
+              contextRef: ref,
+              createdAt: 1,
+              manual: true,
+              state: "pending",
+              source: {
+                character: "角色 A",
+                chat: "E2E 聊天",
+                characterId: "char-A",
+                chatId: "chat-A",
+                characterIndex: 0,
+                chatIndex: 0,
+              },
+              messageId: "reply-9",
+              messageIndex: 3,
+              files: [],
+            },
+          ],
+        }),
+      );
+    },
+    { prose, earlierStatus },
+  );
+  await page.reload();
+  await expect
+    .poll(async () => (await requests(page, "/v1/plan")).length)
+    .toBe(1);
+  // This reply closes no status block of its own, so only the earlier one is sent.
+  expect((await requests(page, "/v1/plan"))[0]?.status).toEqual({
+    before: earlierStatus,
   });
 });
 
@@ -323,6 +458,74 @@ test("replanning a reply draws a new set and replaces the old pictures in one st
   expect(plans).toHaveLength(2);
   expect(plans[1].risu).toEqual({ cardId: "char-A", automatic: false });
   expect(await requests(page, "/v1/images")).toHaveLength(4);
+  // Each picture's asset was saved as it arrived: the whole batch attaches without a read-back.
+  expect(await readBacks(page)).toHaveLength(0);
+  expect(after.map((job) => job.imageAssets)).toEqual([
+    ["assets/image-1.png"],
+    ["assets/image-2.png"],
+    ["assets/image-3.png"],
+    ["assets/image-4.png"],
+  ]);
+});
+
+test("pictures that finished without their asset are read back from the history when they attach", async ({
+  page,
+}) => {
+  await mockService(page);
+  await installFixture(page);
+  await page.evaluate(() =>
+    window.risuai.writeServerFile(
+      "automatic-jobs",
+      JSON.stringify(
+        ["boat", "pines"].map((name, order) => ({
+          id: "unkept-" + name,
+          createdAt: order + 1,
+          eventKey: "unkept-event",
+          manual: true,
+          messageId: "reply-1",
+          messageIndex: 3,
+          source: {
+            character: "角色 A",
+            chat: "E2E 聊天",
+            characterId: "char-A",
+            chatId: "chat-A",
+            characterIndex: 0,
+            chatIndex: 0,
+          },
+          pair: {
+            userMessage: "LATEST_USER",
+            assistantMessage: "LATEST_ASSISTANT",
+          },
+          state: "complete",
+          modelRequestState: "complete",
+          files: [{ filename: "paintbox.png", subfolder: "", type: "output" }],
+          serviceImageId: "stored-" + name,
+          illustrationBatch: "unkept-batch",
+          illustrationOrder: order,
+          replaceReplyImages: true,
+          awaitingClick: false,
+          summaryAttached: false,
+          illustration: { at: "10", offset: 10, summary: name, prompt: name },
+        })),
+      ),
+    ),
+  );
+  await page.reload();
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  const read = await readBacks(page);
+  expect(read.map((request) => request.id)).toEqual([
+    "stored-boat",
+    "stored-pines",
+  ]);
+  // Reading a stored picture again costs nothing, so the host keeps no result for it.
+  expect(read.every((request) => !request.retained)).toBe(true);
+  expect((await jobs(page)).map((job) => job.imageAssets)).toEqual([
+    ["assets/image-1.png"],
+    ["assets/image-2.png"],
+  ]);
+  // A picture that is already made is neither planned nor drawn again.
+  expect(await requests(page, "/v1/plan")).toHaveLength(0);
+  expect(await requests(page, "/v1/images")).toHaveLength(0);
 });
 
 test("real Paintbox planning, NovelAI PNG and Risu attachment", async ({

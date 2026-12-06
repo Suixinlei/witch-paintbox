@@ -4,6 +4,7 @@ import type { Runtime } from "../shared/events";
 import type { GenerationJob, GenerationState } from "../domain/types";
 import { errorText } from "../shared/text";
 import type { Paintbox } from "./paintbox";
+import { AutomaticJobsStorageError } from "./jobStorage";
 
 export function createAttachments(deps: {
   api: Pick<RisuApi, "saveAsset" | "appendMessageImages">;
@@ -115,6 +116,16 @@ export function createAttachments(deps: {
     return images;
   }
 
+  /** Saves a picture's asset while its bytes are still at hand; a miss only costs a read-back later. */
+  async function keepAsset(job: GenerationJob, returnedBytes?: Bytes) {
+    if (!returnedBytes || job.imageAssets?.length) return;
+    try {
+      await saveImages(job, returnedBytes);
+    } catch (error) {
+      if (error instanceof AutomaticJobsStorageError) throw error;
+    }
+  }
+
   async function attachAutomaticImages(
     job: GenerationJob,
     returnedBytes?: Bytes,
@@ -134,11 +145,13 @@ export function createAttachments(deps: {
         )
       : [job];
     const key = batchId ?? job.id;
-    if (
-      state.inlineWorking.has(key) ||
-      batch.some((item) => item.state !== "complete")
-    )
+    if (state.inlineWorking.has(key)) return;
+    if (batch.some((item) => item.state !== "complete")) {
+      // The batch attaches once every picture is in. This picture's bytes are at hand only now:
+      // keeping its asset here leaves nothing to read back from the service later.
+      await keepAsset(job, returnedBytes);
       return;
+    }
     state.inlineWorking.add(key);
     try {
       if (typeof api.appendMessageImages !== "function")

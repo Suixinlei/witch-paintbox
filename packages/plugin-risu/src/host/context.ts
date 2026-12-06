@@ -6,7 +6,7 @@ import type {
   Source,
   Pair,
 } from "../domain/types";
-import { text, clean } from "../shared/text";
+import { text, clean, statusBlocks } from "../shared/text";
 export function sourceFor(
   char: Character,
   chat: Chat,
@@ -50,6 +50,29 @@ export function latestTurn(chat: Chat, messageIndex: number): Pair {
     rawAssistantMessage: assistant.data,
   };
 }
+/** Replies searched for the status blocks that preceded a reply; older ones are too stale to dress anyone. */
+const statusLookback = 20;
+/** Status blocks of the latest reply before `messageIndex` that carries any. */
+export function statusBefore(
+  chat: Chat,
+  messageIndex: number,
+): string | undefined {
+  const earlier = chat.message.slice(0, messageIndex);
+  let checked = 0;
+  for (
+    let index = earlier.length - 1;
+    index >= 0 && checked < statusLookback;
+    index--
+  ) {
+    const message = earlier[index];
+    if (message.role !== "char" || message.disabled || message.isComment)
+      continue;
+    checked++;
+    const status = statusBlocks(message.data);
+    if (status) return status;
+  }
+  return undefined;
+}
 export function createHostContext(
   api: Pick<
     RisuApi,
@@ -81,7 +104,8 @@ export function createHostContext(
       source: sourceFor(char, chat, characterIndex, chatIndex),
     };
   }
-  async function rawReply(
+  /** The stored reply behind a request that carries only its display text, and the status blocks that preceded it. */
+  async function storedReply(
     source: Source,
     index: number,
     messageId: string,
@@ -93,17 +117,21 @@ export function createHostContext(
     );
     if (!chat || chat.id !== source.chatId)
       throw Error("原聊天已变化，无法读取原始回复");
-    const message = messageId
-      ? chat.message.find((entry) => entry.chatId === messageId)
-      : chat.message[index];
+    const at = messageId
+      ? chat.message.findIndex((entry) => entry.chatId === messageId)
+      : index;
+    const message = chat.message[at];
     if (
       !message ||
       message.role !== "char" ||
       clean(message.data) !== expectedText
     )
       throw Error("原回复已变化，请从原消息重新补图");
-    return message.data;
+    return {
+      rawAssistantMessage: message.data,
+      statusBefore: statusBefore(chat, at),
+    };
   }
-  return { activeContext, rawReply };
+  return { activeContext, storedReply };
 }
 export type HostContext = ReturnType<typeof createHostContext>;

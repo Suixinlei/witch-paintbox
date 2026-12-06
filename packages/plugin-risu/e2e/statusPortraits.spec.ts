@@ -160,6 +160,16 @@ test("every message carries one small block that names each character by link", 
   }
   expect(await display(page, "")).toBeUndefined();
   expect(state.requests).toEqual([{ cardId: card, links: true }]);
+  const portraits = await page.evaluate(() =>
+    window.harness
+      .snapshot()
+      .calls.filter((call) => call.kind === "paintbox")
+      .map((call) => call.payload as { path: string; retainResult: boolean })
+      .filter((call) => call.path === "/v1/risu/portraits"),
+  );
+  expect(portraits).toHaveLength(1);
+  // A repeated portrait check costs nothing to run again, so the host keeps no result for it.
+  expect(portraits[0].retainResult).toBe(false);
 });
 
 test("a character is named by id, alias or short name, ids first, and only in the shape of a status varId", async ({

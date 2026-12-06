@@ -66,6 +66,8 @@ export interface GenerationJob {
   state: JobState;
   source: Source;
   pair: Pair;
+  /** Status blocks of the latest earlier reply that carries any, for the planner. */
+  statusBefore?: string;
   messageIndex: number;
   messageId: string;
   illustration?: Illustration;
@@ -106,6 +108,7 @@ export interface GenerationState {
 export interface CapturedReply {
   source: Source;
   pair: Pair;
+  statusBefore?: string;
   index: number;
   messageId: string;
   mode?: string;

@@ -1,5 +1,6 @@
 import type { Illustration, Pair } from "../domain/types";
 import type { RisuApi } from "../host/api";
+import { statusBlocks } from "../shared/text";
 import { SERVICE_VERSION } from "../../../plugin-sifang/src/service-protocol";
 
 export interface PaintboxConnection {
@@ -148,26 +149,39 @@ export function createPaintbox(
   api: Pick<RisuApi, "nativeFetch">,
   connection: () => PaintboxConnection | undefined,
 ) {
+  /**
+   * The host keeps each retained request, finished or not, in a table of 64 for ten minutes after it
+   * returns, so that a lost answer never submits the work twice. Only work that must not run twice is
+   * retained; a read that may be repeated leaves the table to drawing and planning.
+   */
   async function request(
     path: string,
     body: object | null,
     timeout: number,
     override = connection(),
+    retained = true,
   ) {
     if (!override) throw new Error("请先连接魔女画匣独立服务");
     const target = normalizeConnection(override);
-    const response = await api.nativeFetch(`${target.url}/v1/${path}`, {
-      method: body === null ? "GET" : "POST",
-      headers: {
-        Authorization: `Bearer ${target.token}`,
-        ...(body === null ? {} : { "Content-Type": "application/json" }),
-      },
-      ...(body === null ? {} : { body: JSON.stringify(body) }),
-      networkRoute: "local_network",
-      retainResult: body !== null,
-      logFetch: false,
-      requestTimeoutMs: timeout,
-    });
+    const response = await api
+      .nativeFetch(`${target.url}/v1/${path}`, {
+        method: body === null ? "GET" : "POST",
+        headers: {
+          Authorization: `Bearer ${target.token}`,
+          ...(body === null ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === null ? {} : { body: JSON.stringify(body) }),
+        networkRoute: "local_network",
+        retainResult: body !== null && retained,
+        logFetch: false,
+        requestTimeoutMs: timeout,
+      })
+      .catch((error: unknown) => {
+        // The host's own time limit ends a request with a bare "Aborted".
+        if ((error as { name?: string } | null)?.name === "AbortError")
+          throw new Error(`独立服务 ${timeout / 1000} 秒内没有应答`);
+        throw error;
+      });
     if (!response.ok) {
       const payload: unknown = await response.json().catch(() => null);
       const message =
@@ -196,11 +210,27 @@ export function createPaintbox(
   async function plan(
     pair: Pair,
     risu: { cardId: string; automatic: boolean },
+    statusBefore?: string,
   ): Promise<Illustration[]> {
     const original = sourceForPlan(pair);
     if (!original.trim()) return [];
+    // The status blocks stay out of the story: they dress its people instead of carrying pictures.
+    const reply = statusBlocks(pair.rawAssistantMessage ?? "");
+    const status = {
+      ...(reply ? { reply } : {}),
+      ...(statusBefore ? { before: statusBefore } : {}),
+    };
     const { value, images } = await unpack(
-      await request("plan", { original, excludedTags: [], risu }, 320_000),
+      await request(
+        "plan",
+        {
+          original,
+          excludedTags: [],
+          risu,
+          ...(reply || statusBefore ? { status } : {}),
+        },
+        320_000,
+      ),
     );
     if (
       !Array.isArray(value.added) ||
@@ -263,10 +293,13 @@ export function createPaintbox(
     };
   }
 
-  /** The stored original, read again when an image is attached after a reload. */
+  /**
+   * The stored original, read again when a picture attaches without its bytes at hand, as after a
+   * reload. A batch asks in turn, so the wait is longer than a planning answer needs.
+   */
   async function image(id: string) {
     const { value, images } = await unpack(
-      await request("history/image", { id }, 30_000),
+      await request("history/image", { id }, 120_000, undefined, false),
     );
     if (
       !Array.isArray(value.entries) ||
@@ -294,6 +327,8 @@ export function createPaintbox(
           "risu/portraits",
           { cardId, links: true, ...(revision ? { revision } : {}) },
           8000,
+          undefined,
+          false,
         )
       ).json(),
     );

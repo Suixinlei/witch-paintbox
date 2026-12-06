@@ -10,7 +10,7 @@ import type {
 } from "../domain/types";
 import type { Attachments } from "./attachments";
 import type { HostContext } from "../host/context";
-import { sourceFor, latestTurn } from "../host/context";
+import { sourceFor, latestTurn, statusBefore } from "../host/context";
 import { errorText, id } from "../shared/text";
 import { digestHex } from "../shared/webcrypto";
 import { imageDataUrl, type Paintbox } from "./paintbox";
@@ -95,10 +95,11 @@ export function createWorker(deps: {
       modelCallCount: 1,
     });
     if (runtime.disposed) return;
-    const pictures = await deps.paintbox.plan(job.pair, {
-      cardId: job.source.characterId,
-      automatic: !job.manual,
-    });
+    const pictures = await deps.paintbox.plan(
+      job.pair,
+      { cardId: job.source.characterId, automatic: !job.manual },
+      job.statusBefore,
+    );
     if (runtime.disposed) return;
     if (!pictures.length) {
       await markAuto(job, {
@@ -271,6 +272,7 @@ export function createWorker(deps: {
           event.chatIndex,
         ),
         pair: latestTurn(event.chat, event.messageIndex),
+        statusBefore: statusBefore(event.chat, event.messageIndex),
         index: event.messageIndex,
         messageId: m.chatId || "",
       };
@@ -403,6 +405,7 @@ export function createWorker(deps: {
           state: "pending",
           source: captured.source,
           pair: captured.pair,
+          statusBefore: captured.statusBefore,
           messageIndex: captured.index,
           messageId: captured.messageId,
           files: [],
@@ -424,17 +427,22 @@ export function createWorker(deps: {
     try {
       if (!state.paintboxConnection) throw Error("请先连接魔女画匣独立服务");
       const pair = { ...request.pair };
-      if (!pair.rawAssistantMessage)
-        pair.rawAssistantMessage = await deps.context.rawReply(
+      let earlierStatus: string | undefined;
+      if (!pair.rawAssistantMessage) {
+        const stored = await deps.context.storedReply(
           request.source,
           request.messageIndex,
           request.messageId,
           pair.assistantMessage,
         );
+        pair.rawAssistantMessage = stored.rawAssistantMessage;
+        earlierStatus = stored.statusBefore;
+      }
       return await enqueueAutomatic(
         {
           source: request.source,
           pair,
+          statusBefore: earlierStatus,
           index: request.messageIndex,
           messageId: request.messageId,
           mode: request.mode,

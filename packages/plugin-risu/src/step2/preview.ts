@@ -2,7 +2,7 @@ import type { Runtime } from "../shared/events";
 import type { HostContext } from "../host/context";
 import type { GenerationState } from "../domain/types";
 import type { Worker } from "./worker";
-import { latestTurn } from "../host/context";
+import { latestTurn, statusBefore } from "../host/context";
 import { errorText } from "../shared/text";
 import type { Paintbox } from "./paintbox";
 export function createPreview(deps: {
@@ -33,6 +33,7 @@ export function createPreview(deps: {
       index,
       messageId: messages[index].chatId || "",
       pair: latestTurn(context.chat, index),
+      statusBefore: statusBefore(context.chat, index),
     };
   }
   async function previewAutomatic() {
@@ -42,12 +43,13 @@ export function createPreview(deps: {
     runtime.status = "正在预览当前会话最新一轮构图…";
     runtime.notify();
     try {
-      const { context, pair } = await latestReply();
+      const latest = await latestReply();
       state.preview = {
-        illustrations: await deps.paintbox.plan(pair, {
-          cardId: context.source.characterId,
-          automatic: false,
-        }),
+        illustrations: await deps.paintbox.plan(
+          latest.pair,
+          { cardId: latest.context.source.characterId, automatic: false },
+          latest.statusBefore,
+        ),
       };
       runtime.status = "独立服务已返回配图预览";
     } catch (e) {

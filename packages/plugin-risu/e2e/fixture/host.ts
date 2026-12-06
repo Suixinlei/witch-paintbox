@@ -179,7 +179,7 @@ declare global {
       mode(value: SavedHost["mode"]): void;
       open(view: "connection" | "automatic"): Promise<void>;
       emit(n?: number): void;
-      emitRaw(reply: string, messageId?: string): void;
+      emitRaw(reply: string, messageId?: string, earlier?: string): void;
       display(text: string): Promise<string | undefined>;
       recard(id: string): void;
       request(
@@ -199,9 +199,12 @@ window.harness = {
   recard(id) {
     char.chaId = id;
   },
-  emitRaw(reply, messageId = "reply-1") {
+  emitRaw(reply, messageId = "reply-1", earlier?: string) {
     char.chats[0].message[2].data = "LATEST_USER_1";
     char.chats[0].message[3] = { role: "char", data: reply, chatId: messageId };
+    // An earlier reply as a card that tracks outfits leaves it: its status blocks included.
+    if (earlier !== undefined)
+      char.chats[0].message[1] = { role: "char", data: earlier };
     const snapshot = structuredClone(char);
     output?.({
       char: snapshot,

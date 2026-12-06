@@ -130,7 +130,9 @@ test("stored array plans migrate to shared immutable contexts and survive reload
   ).toHaveLength(0);
 });
 
-test("a snapshot that also carries settings stays in use as it is", async ({ page }) => {
+test("a snapshot that also carries settings stays in use as it is", async ({
+  page,
+}) => {
   await page.goto("/e2e/fixture/");
   await expect(
     page.getByRole("heading", { name: "魔女画匣", exact: true }),
