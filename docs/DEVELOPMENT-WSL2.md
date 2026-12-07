@@ -67,7 +67,7 @@ Risu 只读解码器默认定位相邻的 `/mnt/d/Projects/risu`；需要其他�
 
 ## 本机服务的运行方式
 
-本机服务运行在 WSL2 的 systemd 用户服务 `witch-paintbox.service` 里，用 `.agents/skills/witch-paintbox-operations/scripts/update-server.mjs -Apply` 部署，验收和回滚以[运维技能](../.agents/skills/witch-paintbox-operations/SKILL.md)为准。
+本机服务运行在 WSL2 的 systemd 用户服务 `witch-paintbox.service` 里，用 `/mnt/d/Projects/.agents/skills/witch-paintbox-operations/scripts/update-server.mjs -Apply` 部署，验收和回滚以[运维技能](../../.agents/skills/witch-paintbox-operations/SKILL.md)为准。运维 skill 和其余卡、画匣的 skill、规则都放在上一级的 `D:\Projects`，见 [`../AGENTS.md`](../AGENTS.md)。
 
 - 发布目录在 `~/.local/share/witch-paintbox/releases/`，每个版本带独立的 Linux 生产依赖，不使用开发目录的 node_modules；`~/.local/share/witch-paintbox/current` 指向在用的版本。
 - 环境文件是 `~/.config/witch-paintbox/service.env`，每次部署从 `%LOCALAPPDATA%/WitchPaintbox/service.env` 重新生成：令牌原样沿用，盘符路径换算成 `/mnt`。数据目录仍是 `D:\WitchPaintbox\data`，在 WSL 里是 `/mnt/d/WitchPaintbox/data`，没有搬迁。
@@ -80,4 +80,4 @@ Risu 插件安装更新是跨平台 TypeScript 脚本，直接由 WSL Node 执�
 
 ## 本地参考库
 
-服装与构图检索见 [组合指南](references/README.md) 和仓库的 [参考检索 skill](../.agents/skills/witch-paintbox-reference-search/SKILL.md)。参考库同步、离线核对和查询脚本可直接使用 WSL Node；图片与原始提示词共用同一份 docs 文件，无需另复制一份到 Linux home。
+服装与构图检索见 [组合指南](references/README.md) 和上一级的 [参考检索 skill](../../.agents/skills/witch-paintbox-reference-search/SKILL.md)。参考库同步、离线核对和查询脚本可直接使用 WSL Node；图片与原始提示词共用同一份 docs 文件，无需另复制一份到 Linux home。
