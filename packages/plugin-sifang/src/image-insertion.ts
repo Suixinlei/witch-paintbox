@@ -173,6 +173,44 @@ export interface ImageInsertionResult {
   warnings: string[];
 }
 
+/** How a warnings entry begins when the plan was cut off and only the rows written whole are used. */
+export const TRUNCATED_PLAN_NOTE = 'AI 的配图 JSON 没有写完（输出被截断），只用了写完整的前';
+
+/** The rows a JSON array holds before it is cut off; undefined when the array closes or no row is whole. */
+export function completeJsonRows(source: string): unknown[] | undefined {
+  const start = source.indexOf('[');
+  if (start < 0) return undefined;
+  const rows: unknown[] = [];
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  let opened = -1;
+  for (let at = start; at < source.length; at++) {
+    const character = source[at];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') quoted = false;
+      continue;
+    }
+    if (character === '"') { quoted = true; continue; }
+    if (character === '[' || character === '{') {
+      if (depth === 1 && opened < 0) opened = at;
+      depth++;
+      continue;
+    }
+    if (character !== ']' && character !== '}') continue;
+    // The array closes: the fault is in what the model wrote, not in where it stopped.
+    if (--depth === 0) return undefined;
+    if (depth === 1 && opened >= 0) {
+      try { rows.push(JSON.parse(source.slice(opened, at + 1))); }
+      catch { return undefined; }
+      opened = -1;
+    }
+  }
+  return rows.length ? rows : undefined;
+}
+
 export function applyImageInsertions(plan: ImageInsertionPlan, response: string, requiredItems?: readonly IllustrationItem[], maxImages?: number): ImageInsertionResult {
   if (typeof response !== 'string' || response.length > MAX_MARKER_TEXT_LENGTH) throw withFault(new Error('AI 返回内容过长或格式无效。'), 'format');
   let source = response.trim();
@@ -185,12 +223,19 @@ export function applyImageInsertions(plan: ImageInsertionPlan, response: string,
   const fence = /^```(?:json)?[ \t]*(?:\r\n|\r|\n)([\s\S]*?)(?:\r\n|\r|\n)```$/i.exec(source);
   if (fence) source = fence[1];
   let decoded: unknown;
+  let truncated = false;
   try { decoded = JSON.parse(source); }
-  catch { throw withFault(new Error('AI 未返回有效的配图 JSON，原文未修改。'), 'format'); }
+  catch {
+    // Reasoning that runs into an output limit cuts the plan off; the rows written whole still place.
+    decoded = completeJsonRows(source);
+    if (!decoded) throw withFault(new Error('AI 未返回有效的配图 JSON，原文未修改。'), 'format');
+    truncated = true;
+  }
   if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)
     && Object.hasOwn(decoded, 'images')) decoded = (decoded as { images: unknown }).images;
   if (!Array.isArray(decoded)) throw withFault(new Error('配图 JSON 须为数组，或含 images 数组的对象。原文未修改。'), 'format');
   const warnings: string[] = [];
+  if (truncated) warnings.push(`${TRUNCATED_PLAN_NOTE} ${decoded.length} 项。`);
   const existing = parseImageMarkers(plan.original);
   const limit = Math.min(maxImages ?? MAX_IMAGE_MARKERS, MAX_IMAGE_MARKERS - existing.length);
   let retained = 0;

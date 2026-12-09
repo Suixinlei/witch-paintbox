@@ -257,9 +257,11 @@ async function requestImage(
     () => interrupt(new ImageResponseError('生图等待超时，请确认服务端任务状态后再操作；没有自动重试。', 'timeout')),
     GENERATION_TIMEOUT_MS,
   );
+  const started = Date.now();
+  let response: Response | undefined;
   try {
     ensureActive();
-    const response = await send(configured.channel === 'official' ? OFFICIAL_ENDPOINT : configured.url, {
+    response = await send(configured.channel === 'official' ? OFFICIAL_ENDPOINT : configured.url, {
       method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       headers: { Authorization: `Bearer ${configured.key}`, 'Content-Type': 'application/json', Accept: 'application/zip' },
       body,
@@ -279,9 +281,14 @@ async function requestImage(
   } catch (error) {
     if (interruption) throw interruption;
     if (error instanceof ImageResponseError) throw error;
+    // The service's jobs keep this message, so say where the connection broke; only an error code is quoted, never upstream text.
+    const failure = error as { cause?: { code?: unknown }; code?: unknown; name?: unknown } | null;
+    const code = [failure?.cause?.code, failure?.code, failure?.name]
+      .find((value): value is string => typeof value === 'string' && /^[A-Za-z0-9_]+$/.test(value)) ?? 'Error';
+    const detail = `〔${response ? '读取图片数据时' : '等待响应时'}连接出错（${code}），已等 ${Math.round((Date.now() - started) / 1000)} 秒〕`;
     return fail(send === fetch
       ? '生图未完成，请检查网络或浏览器跨域限制；没有自动重试。'
-      : '未能确认 NovelAI 是否接收了生图请求，服务未重复提交。请检查服务端网络或代理。', 'network');
+      : `未能确认 NovelAI 是否接收了生图请求，服务未重复提交。请检查服务端网络或代理。${detail}`, 'network');
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', cancel);

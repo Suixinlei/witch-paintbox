@@ -1,4 +1,4 @@
-export const MODEL_THINKING_MODES = ['default', 'off', 'low'];
+export const MODEL_THINKING_MODES = ['default', 'off', 'low', 'high'];
 /** Endpoints whose thinking controls this extension knows how to drive. */
 export function thinkingProvider(address) {
     try {

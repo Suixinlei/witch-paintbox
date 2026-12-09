@@ -164,6 +164,56 @@ export function selectImageInsertionPoints(plan, pointIds) {
         throw withFault(new Error('所选插图位置已失效，请重新打开指定插图。'), 'format');
     return annotateInsertionPoints(plan.original, points);
 }
+/** How a warnings entry begins when the plan was cut off and only the rows written whole are used. */
+export const TRUNCATED_PLAN_NOTE = 'AI 的配图 JSON 没有写完（输出被截断），只用了写完整的前';
+/** The rows a JSON array holds before it is cut off; undefined when the array closes or no row is whole. */
+export function completeJsonRows(source) {
+    const start = source.indexOf('[');
+    if (start < 0)
+        return undefined;
+    const rows = [];
+    let depth = 0;
+    let quoted = false;
+    let escaped = false;
+    let opened = -1;
+    for (let at = start; at < source.length; at++) {
+        const character = source[at];
+        if (quoted) {
+            if (escaped)
+                escaped = false;
+            else if (character === '\\')
+                escaped = true;
+            else if (character === '"')
+                quoted = false;
+            continue;
+        }
+        if (character === '"') {
+            quoted = true;
+            continue;
+        }
+        if (character === '[' || character === '{') {
+            if (depth === 1 && opened < 0)
+                opened = at;
+            depth++;
+            continue;
+        }
+        if (character !== ']' && character !== '}')
+            continue;
+        // The array closes: the fault is in what the model wrote, not in where it stopped.
+        if (--depth === 0)
+            return undefined;
+        if (depth === 1 && opened >= 0) {
+            try {
+                rows.push(JSON.parse(source.slice(opened, at + 1)));
+            }
+            catch {
+                return undefined;
+            }
+            opened = -1;
+        }
+    }
+    return rows.length ? rows : undefined;
+}
 export function applyImageInsertions(plan, response, requiredItems, maxImages) {
     if (typeof response !== 'string' || response.length > MAX_MARKER_TEXT_LENGTH)
         throw withFault(new Error('AI 返回内容过长或格式无效。'), 'format');
@@ -179,11 +229,16 @@ export function applyImageInsertions(plan, response, requiredItems, maxImages) {
     if (fence)
         source = fence[1];
     let decoded;
+    let truncated = false;
     try {
         decoded = JSON.parse(source);
     }
     catch {
-        throw withFault(new Error('AI 未返回有效的配图 JSON，原文未修改。'), 'format');
+        // Reasoning that runs into an output limit cuts the plan off; the rows written whole still place.
+        decoded = completeJsonRows(source);
+        if (!decoded)
+            throw withFault(new Error('AI 未返回有效的配图 JSON，原文未修改。'), 'format');
+        truncated = true;
     }
     if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)
         && Object.hasOwn(decoded, 'images'))
@@ -191,6 +246,8 @@ export function applyImageInsertions(plan, response, requiredItems, maxImages) {
     if (!Array.isArray(decoded))
         throw withFault(new Error('配图 JSON 须为数组，或含 images 数组的对象。原文未修改。'), 'format');
     const warnings = [];
+    if (truncated)
+        warnings.push(`${TRUNCATED_PLAN_NOTE} ${decoded.length} 项。`);
     const existing = parseImageMarkers(plan.original);
     const limit = Math.min(maxImages ?? MAX_IMAGE_MARKERS, MAX_IMAGE_MARKERS - existing.length);
     let retained = 0;

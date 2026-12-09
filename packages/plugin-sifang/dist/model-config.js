@@ -733,7 +733,7 @@ export class ModelConfig {
                     settings[field] = input.value === '' ? NaN : Number(input.value);
                     break;
                 case 'thinkingMode':
-                    if (input.value === 'off' || input.value === 'low')
+                    if (input.value === 'off' || input.value === 'low' || input.value === 'high')
                         settings.thinkingMode = input.value;
                     else
                         settings.thinkingMode = 'default';

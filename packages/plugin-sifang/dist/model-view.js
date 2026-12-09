@@ -203,12 +203,12 @@ export function modelSettingsView(settings, state) {
       ${isServiceEditor() ? `<label class="config-field channel-field" data-thinking-control${settings.mode === 'custom' && thinkingProvider(settings.url) !== null ? '' : ' hidden'}>
         <span>思考模式</span>
         <select data-model-field="thinkingMode">${options([
-        { value: 'default', label: '跟随模型' }, { value: 'off', label: '关闭思考' }, { value: 'low', label: '低强度思考' },
+        { value: 'default', label: '跟随模型' }, { value: 'off', label: '关闭思考' }, { value: 'low', label: '低强度思考' }, { value: 'high', label: '高强度思考' },
     ], settings.thinkingMode ?? 'default')}</select>
       </label>` : ''}
       <div class="parameter-group"><h3 class="subsection-title">回复参数</h3><div class="parameter-grid model-parameters">
-        <label class="config-field"><span>最大回复长度 · max tokens</span>
-          <input type="number" data-model-field="maxTokens" value="${escape(settings.maxTokens)}" min="1" max="65536" step="1" required>
+        <label class="config-field"><span>最大回复长度 · max tokens（0 = 不限制）</span>
+          <input type="number" data-model-field="maxTokens" value="${escape(settings.maxTokens)}" min="0" max="65536" step="1" required>
         </label>
         <label class="config-field"><span>温度</span>
           <input type="number" data-model-field="temperature" value="${escape(settings.temperature)}" min="0" max="2" step="0.1" required>

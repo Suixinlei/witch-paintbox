@@ -171,6 +171,13 @@ function contentText(value: unknown): string {
 
 const TOOL_NAME = 'emit_witch_paintbox_plan';
 const MAX_DESC_BYTES = 28_000;
+const MODEL_REQUEST_TIMEOUT_MS = 1_800_000;
+/**
+ * A cap of 0 leaves the length of the answer to the endpoint: the most it takes where it has said so, else its
+ * own default. GLM's coding endpoint answers 1210 「限制数值范围[1,131072]」 above that.
+ */
+const outputCap = (maxTokens: number, url: string, field = 'max_tokens'): JsonRecord =>
+  maxTokens > 0 ? { [field]: maxTokens } : thinkingProvider(url) === 'glm' ? { [field]: 131_072 } : {};
 
 /** Split UTF-8 text into chunks each <= maxBytes without breaking multi-byte characters. */
 function splitUtf8Chunks(input: string, maxBytes = MAX_DESC_BYTES): string[] {
@@ -338,6 +345,7 @@ async function readCompletion(response: Response, mode: ModelTransport, options:
   let usage: ModelUsage | undefined;
   let bytes = 0;
   let finished = false;
+  let finishReason: string | null = null;
   let eventName = '';
   let eventData: string[] = [];
   const update = (next: string) => {
@@ -345,8 +353,14 @@ async function readCompletion(response: Response, mode: ModelTransport, options:
     text = next;
     if (mode === 'stream' || mode === 'toolcall') options.onText?.(text);
   };
+  // OpenAI names it on the choice; Gemini names it on the candidate and says MAX_TOKENS for a cut.
+  const finishOf = (payload: JsonRecord): string | null => {
+    const reason = first(payload.choices).finish_reason ?? record(first(payload.candidates)).finishReason;
+    return typeof reason === 'string' && reason ? reason === 'MAX_TOKENS' ? 'length' : reason : null;
+  };
   const consumePayload = (payload: JsonRecord) => {
     usage = usageOf(payload) ?? usage;
+    finishReason = finishOf(payload) ?? finishReason;
     const choice = first(payload.choices);
     if (typeof choice.index === 'number' && choice.index > 0) return;
     const toolSnapshot = toolCallSnapshot(payload);
@@ -442,6 +456,7 @@ async function readCompletion(response: Response, mode: ModelTransport, options:
     if (!text.trim()) throw new ModelApiError('模型接口没有返回配图工具调用或文本正文。');
     if (mode !== 'stream' && mode !== 'toolcall') options.onText?.(text);
     if (usage) options.onUsage?.(usage);
+    options.onFinish?.(finishReason);
     return text;
   } finally {
     options.signal?.removeEventListener('abort', abortReader);
@@ -485,13 +500,17 @@ export async function requestServiceModel(settings: ModelApiSettings, messages: 
   // GLM-5.3-Flash always thinks and rejects { type: 'disabled' }; its lightest effort is the floor for "off".
   const thinkingOptions = provider === 'deepseek'
     ? (thinking === 'off' ? { thinking: { type: 'disabled' } }
-      : thinking === 'low' ? { thinking: { type: 'enabled' }, reasoning_effort: 'low' } : {})
-    : provider === 'glm' && (thinking === 'off' || thinking === 'low') ? { reasoning_effort: 'low' }
-    : {};
-  return withRequest(signal, local ? 900_000 : 300_000, async requestSignal => {
+      : thinking === 'low' ? { thinking: { type: 'enabled' }, reasoning_effort: 'low' }
+      : thinking === 'high' ? { thinking: { type: 'enabled' }, reasoning_effort: 'high' } : {})
+    : provider === 'glm'
+      ? (thinking === 'off' || thinking === 'low' ? { reasoning_effort: 'low' }
+        : thinking === 'high' ? { reasoning_effort: 'high' } : {})
+      : {};
+  // A plan that thinks for long is slow, not wrong: with no cap on the answer the wait is the only limit left.
+  return withRequest(signal, MODEL_REQUEST_TIMEOUT_MS, async requestSignal => {
     const payload = {
       model, messages: wireMessages, stream,
-      max_tokens: settings.maxTokens, temperature: settings.temperature,
+      ...outputCap(settings.maxTokens, String(custom_url)), temperature: settings.temperature,
       ...thinkingOptions,
       ...(disableThinking ? { reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } } : {}),
       // DeepSeek itemises the cached share of a prompt in a stream only when asked.
@@ -503,12 +522,12 @@ export async function requestServiceModel(settings: ModelApiSettings, messages: 
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify(body),
     });
-    return readModelRequest(send, payload, settings.transport, { signal: requestSignal, onUsage: options.onUsage });
+    return readModelRequest(send, payload, settings.transport, { signal: requestSignal, onUsage: options.onUsage, onFinish: options.onFinish });
   });
 }
 
 function validateModelRequest(settings: ModelApiSettings, messages: readonly ModelMessage[]): void {
-  if (!Number.isInteger(settings.maxTokens) || settings.maxTokens < 1 || settings.maxTokens > 65536
+  if (!Number.isInteger(settings.maxTokens) || settings.maxTokens < 0 || settings.maxTokens > 65536
     || !Number.isFinite(settings.temperature) || settings.temperature < 0 || settings.temperature > 2
     || !['tavern', 'custom'].includes(settings.mode)
     || !['nonstream', 'stream', 'compatible', 'toolcall'].includes(settings.transport)) {
@@ -552,7 +571,7 @@ export async function requestModel(
       payload = {
         ...customConnection(settings),
         model: settings.model.trim(), messages: copiedMessages, stream,
-        max_tokens: settings.maxTokens, temperature: settings.temperature,
+        ...outputCap(settings.maxTokens, settings.url), temperature: settings.temperature,
       };
     } else {
       const host = tavernHost();
@@ -562,9 +581,9 @@ export async function requestModel(
       // Sifang's backend bridge already selects the background seat and its protocol.
       // Send only this extension's messages and sampling; the ST payload builder is not exposed there.
       payload = isSifangEnvironment() ? {
-        model, messages: copiedMessages, stream, max_tokens: settings.maxTokens, temperature: settings.temperature,
+        model, messages: copiedMessages, stream, ...outputCap(settings.maxTokens, ''), temperature: settings.temperature,
       } : await host.ChatCompletionService.presetToGeneratePayload({}, {
-        openai_max_tokens: settings.maxTokens, temperature: settings.temperature,
+        ...outputCap(settings.maxTokens, '', 'openai_max_tokens'), temperature: settings.temperature,
         function_calling: true, enable_web_search: false, request_images: false,
       }, { model, messages: copiedMessages, stream });
       // Keep text and its ordering controlled by this extension's preset and feature layers.

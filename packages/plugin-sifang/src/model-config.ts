@@ -612,7 +612,7 @@ export class ModelConfig {
         case 'parseImageMarkers': case 'hideImageContext': settings[field] = (input as HTMLInputElement).checked; break;
         case 'maxTokens': case 'temperature': settings[field] = input.value === '' ? NaN : Number(input.value); break;
         case 'thinkingMode':
-          if (input.value === 'off' || input.value === 'low') settings.thinkingMode = input.value;
+          if (input.value === 'off' || input.value === 'low' || input.value === 'high') settings.thinkingMode = input.value;
           else settings.thinkingMode = 'default';
           break;
         case 'transport':

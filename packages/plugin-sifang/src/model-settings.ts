@@ -156,7 +156,8 @@ function parseApiFields(source: Record<string, unknown>): ModelEndpoint {
   return {
     mode: source.mode, url: text(source.url, 8192), key: text(source.key, 16_384),
     model: text(source.model, 512), models: stringList(source.models, 10_000),
-    maxTokens: number(source.maxTokens, 1, 65_536, true), temperature: number(source.temperature, 0, 2),
+    // 0 leaves the length of the answer to the provider.
+    maxTokens: number(source.maxTokens, 0, 65_536, true), temperature: number(source.temperature, 0, 2),
     transport: source.transport,
     thinkingMode: (source.thinkingMode as ModelThinkingMode | undefined) ?? 'default',
     jsonOutput: source.jsonOutput === true,

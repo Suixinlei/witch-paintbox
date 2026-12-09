@@ -102,7 +102,8 @@ export async function requestServiceImage(request: ServiceImageRequest, signal: 
 export async function requestServicePlan(request: ServicePlanRequest, signal: AbortSignal):
   Promise<{ result: ServicePlanResult; pictures: Map<string, BatchPicture> }> {
   await readyForTask(signal);
-  const response = await sendService('plan', { ...request }, signal, undefined, request.draw ? 7_200_000 : 320_000);
+  // The service lets the model think for up to 30 minutes; the route keeps a request open just as long.
+  const response = await sendService('plan', { ...request }, signal, undefined, 7_200_000);
   const { value, blobs } = await unpack<ServicePlanResult>(await response.blob());
   const invalid = () => withFault(new Error('独立服务返回的配图结果格式无效。'), 'format');
   if (typeof value?.text !== 'string' || !Array.isArray(value.added) || !Array.isArray(value.warnings)) throw invalid();
