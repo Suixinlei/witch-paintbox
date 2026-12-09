@@ -24,7 +24,8 @@ export function createAttachments(deps: {
   async function attachPlannedSummaries(jobs: GenerationJob[]) {
     const job = jobs[0];
     if (!job || runtime.disposed) return;
-    const replaceAll = job.replaceReplyImages && !job.summaryAttached;
+    const replaceAll =
+      (job.replaceReplyImages || job.planOnly) && !job.summaryAttached;
     if (replaceAll && job.illustrationBatch)
       jobs = state.jobs.filter(
         (item) =>
@@ -52,7 +53,11 @@ export function createAttachments(deps: {
         order: item.illustrationOrder,
       })),
       replaceImageIds: jobs.map((item) => item.id + ":0"),
-      ...(replaceAll ? { replaceAll: true } : {}),
+      ...(replaceAll
+        ? job.planOnly
+          ? { replacePlanned: true }
+          : { replaceAll: true }
+        : {}),
     });
     if (!result?.attached)
       throw new Error(result?.reason || "未能挂载配图概括");
@@ -61,6 +66,7 @@ export function createAttachments(deps: {
       for (const old of state.jobs) {
         if (
           !jobs.includes(old) &&
+          (!job.planOnly || old.attachmentState !== "attached") &&
           !old.supersededBy &&
           old.source.characterId === job.source.characterId &&
           old.source.chatId === job.source.chatId &&

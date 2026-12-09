@@ -1,5 +1,5 @@
+import { academy } from "../host/mvu";
 import type { Runtime } from "../shared/events";
-import type { Storage } from "../shared/storage";
 import type {
   GenerationJob,
   GenerationState,
@@ -13,10 +13,11 @@ import type { HostContext } from "../host/context";
 import { sourceFor, latestTurn, statusBefore } from "../host/context";
 import { errorText, id } from "../shared/text";
 import { digestHex } from "../shared/webcrypto";
-import { imageDataUrl, type Paintbox } from "./paintbox";
+import type { Paintbox } from "./paintbox";
 import { AutomaticJobsStorageError } from "./jobStorage";
+/** How long a reply's own planning waits before it is asked again after a failed answer; then it is left as failed. */
+const PLAN_RETRY_DELAYS = [3_000, 20_000];
 export function createWorker(deps: {
-  storage: Storage;
   runtime: Runtime;
   state: GenerationState;
   paintbox: Paintbox;
@@ -41,49 +42,56 @@ export function createWorker(deps: {
   const remoteSource = (job: GenerationJob) => ({
     scope: "risu:" + job.source.characterId,
     chatId: job.source.chatId,
-    historyId: job.id,
     sourceName: "Risu · " + job.source.character,
   });
-  async function serviceImagePatch(
-    job: GenerationJob,
-    result: Awaited<ReturnType<Paintbox["draw"]>>,
-  ): Promise<Partial<GenerationJob>> {
-    const { image, error } = result;
-    if (error)
-      await deps.storage.write(
-        "automatic-image-" + job.id + "-0",
-        imageDataUrl(image),
-      );
+  function serviceImagePatch(
+    image: Awaited<ReturnType<Paintbox["draw"]>>,
+  ): Partial<GenerationJob> {
     const extension = image.mime === "image/jpeg" ? "jpg" : image.mime.slice(6);
     return {
-      serviceImageId: error ? undefined : image.id,
+      serviceImageId: image.id,
       files: [
         { filename: "paintbox." + extension, subfolder: "", type: "output" },
       ],
       state: "complete",
-      error: error ?? "",
+      error: "",
       completedAt: Date.now(),
     };
   }
 
+  let attachmentWrites = Promise.resolve();
   async function drawWithService(job: GenerationJob) {
     const illustration = job.illustration!;
     const { scope, chatId, sourceName } = remoteSource(job);
-    await markAuto(job, { state: "submitting" });
+    await markAuto(job, {
+      state: "submitting",
+      drawProtocol: job.drawProtocol ?? "inbox",
+    });
     if (runtime.disposed) return;
-    const result = await deps.paintbox.draw(
-      { scene: illustration.prompt, size: illustration.size },
-      {
-        id: job.id,
-        markerKey: JSON.stringify([scope, chatId, job.id]),
-        title: illustration.summary,
-        scenePrompt: illustration.prompt,
-        sourceName,
-      },
-    );
+    const image =
+      job.drawProtocol === "legacy-result"
+        ? { ...(await deps.paintbox.image(job.id)), id: job.id }
+        : await deps.paintbox.draw(
+            { scene: illustration.prompt, size: illustration.size },
+            {
+              id: job.id,
+              markerKey: JSON.stringify([scope, chatId, job.id]),
+              title: illustration.summary,
+              scenePrompt: illustration.prompt,
+              sourceName,
+            },
+            !!job.drawAccepted,
+            () => markAuto(job, { drawAccepted: true }),
+          );
     if (runtime.disposed) return;
-    await markAuto(job, await serviceImagePatch(job, result));
-    await attachAutomaticImages(job, result.image.bytes);
+    // Commit results one at a time so sibling pictures cannot race the same reply update.
+    const commit = attachmentWrites.then(async () => {
+      if (runtime.disposed) return;
+      await markAuto(job, serviceImagePatch(image));
+      await attachAutomaticImages(job, image.bytes);
+    });
+    attachmentWrites = commit.catch(() => {});
+    await commit;
   }
 
   async function composeWithService(job: GenerationJob) {
@@ -99,9 +107,11 @@ export function createWorker(deps: {
       job.pair,
       { cardId: job.source.characterId, automatic: !job.manual },
       job.statusBefore,
+      {...job.source,index:job.messageIndex,messageId:job.messageId},
     );
     if (runtime.disposed) return;
     if (!pictures.length) {
+      if (job.planOnly) throw Error("本次没有选出配图，原规划已保留");
       await markAuto(job, {
         state: "complete",
         modelRequestState: "complete",
@@ -110,6 +120,15 @@ export function createWorker(deps: {
       });
       return;
     }
+    // Read the drawing preference after planning, before enqueuing the pictures.
+    const awaitingClick =
+      job.planOnly === true ||
+      (!job.manual &&
+        !(await deps.paintbox
+          .preferences()
+          .then((prefs) => prefs.enabled && prefs.autoDraw)
+          .catch(() => false)));
+    if (runtime.disposed) return;
     const siblings = pictures.map(
       (illustration, order): GenerationJob => ({
         ...job,
@@ -118,7 +137,8 @@ export function createWorker(deps: {
         illustrationBatch: job.id,
         illustrationOrder: order,
         illustration,
-        awaitingClick: false,
+        awaitingClick,
+        autoDraw: !job.manual && !awaitingClick,
         summaryAttached: false,
         state: "ready",
         files: [],
@@ -141,6 +161,7 @@ export function createWorker(deps: {
   const needsCompose = (job: GenerationJob) =>
     !job.supersededBy &&
     (job.state === "pending" || job.state === "preparing") &&
+    (job.planNotBefore ?? 0) <= Date.now() &&
     (state.enabled || job.manual);
   const needsPaint = (job: GenerationJob) =>
     !job.supersededBy &&
@@ -151,7 +172,7 @@ export function createWorker(deps: {
   function syncWorking() {
     state.working = state.composing || state.painting;
   }
-  // Every reply that needs planning asks the service at once; only painting takes turns.
+  // Every reply that needs planning asks the service at once; the service queues drawing requests.
   const composing = new Map<GenerationJob, Promise<void>>();
   let wake: (() => void) | undefined;
   async function drainComposer() {
@@ -186,7 +207,24 @@ export function createWorker(deps: {
         const task: Promise<void> = composeWithService(job)
           .catch(async (e) => {
             if (e instanceof AutomaticJobsStorageError) storageFailed = true;
-            else await markAuto(job, { state: "error", error: errorText(e) });
+            else if (
+              !job.manual &&
+              (job.planAttempts ?? 0) < PLAN_RETRY_DELAYS.length
+            ) {
+              // A plan made for a reply on its own draws nothing, so a failed answer is only the model's time to ask again.
+              const attempts = (job.planAttempts ?? 0) + 1;
+              const delay = PLAN_RETRY_DELAYS[attempts - 1];
+              await markAuto(job, {
+                state: "pending",
+                modelRequestState: undefined,
+                error: "",
+                planAttempts: attempts,
+                planNotBefore: Date.now() + delay,
+              });
+              setTimeout(() => {
+                if (!runtime.disposed) drainComposer();
+              }, delay);
+            } else await markAuto(job, { state: "error", error: errorText(e) });
           })
           .finally(() => {
             composing.delete(job);
@@ -205,35 +243,32 @@ export function createWorker(deps: {
       syncWorking();
     }
   }
-  async function drainPainter() {
-    if (state.painting || runtime.disposed) return;
-    state.painting = true;
-    syncWorking();
-    try {
-      while (!runtime.disposed) {
-        const job = state.jobs.find(needsPaint);
-        if (!job) break;
-        runtime.status =
-          "自动生图：" + job.source.character + " · " + job.source.chat;
-        autoPaint();
-        try {
-          await drawWithService(job);
-        } catch (e) {
-          if (e instanceof AutomaticJobsStorageError) throw e;
-          await markAuto(job, { state: "error", error: errorText(e) });
-        }
-        runtime.status =
-          job.state === "complete"
-            ? "图片已生成并挂回回复"
-            : job.error || "任务已记录";
-        autoPaint();
-      }
-    } catch (e) {
-      runtime.status = "本地自动任务保存失败：" + errorText(e);
-      autoPaint();
-    } finally {
-      state.painting = false;
+  const painting = new Set<GenerationJob>();
+  function drainPainter() {
+    if (runtime.disposed) return;
+    for (const job of state.jobs) {
+      if (painting.has(job) || !needsPaint(job)) continue;
+      painting.add(job);
+      state.painting = true;
       syncWorking();
+      void drawWithService(job)
+        .catch(async (error: unknown) => {
+          if (runtime.disposed) return;
+          if (error instanceof AutomaticJobsStorageError) throw error;
+          await markAuto(job, { state: "error", error: errorText(error) });
+        })
+        .then(() => {
+          runtime.status = job.error || "任务已记录";
+        })
+        .catch((error: unknown) => {
+          runtime.status = "本地自动任务保存失败：" + errorText(error);
+        })
+        .finally(() => {
+          painting.delete(job);
+          state.painting = painting.size > 0;
+          syncWorking();
+          autoPaint();
+        });
     }
   }
   function drainAutomatic() {
@@ -272,7 +307,7 @@ export function createWorker(deps: {
           event.chatIndex,
         ),
         pair: latestTurn(event.chat, event.messageIndex),
-        statusBefore: statusBefore(event.chat, event.messageIndex),
+        statusBefore: event.char.chaId===academy?undefined:statusBefore(event.chat, event.messageIndex),
         index: event.messageIndex,
         messageId: m.chatId || "",
       };
@@ -283,7 +318,7 @@ export function createWorker(deps: {
     }
     void deps.paintbox
       .preferences()
-      .then((enabled) => {
+      .then(({ enabled }) => {
         state.enabled = enabled;
         if (enabled && !runtime.disposed)
           void enqueueAutomatic(captured, false);
@@ -332,6 +367,26 @@ export function createWorker(deps: {
           : undefined;
         if (captured.imageId && !matchingImage)
           return { accepted: false, reason: "这张图没有可复用的配图记录" };
+        if (manual && captured.mode === "replace") {
+          // The reply's button draws the plan waiting on it, each picture from its saved prompt.
+          const pendingReplacements = new Set(
+            sameTurn.filter(isActive).map((job) => job.retryOf),
+          );
+          const planned = sameTurn.filter(
+            (job) =>
+              job.illustration &&
+              job.awaitingClick &&
+              !job.supersededBy &&
+              !pendingReplacements.has(job.id),
+          );
+          if (planned.length) {
+            for (const job of planned)
+              Object.assign(job, { awaitingClick: false, manual: true });
+            await markAuto(planned[0], {});
+            drainAutomatic();
+            return { accepted: true, jobId: planned[0].id };
+          }
+        }
         const previous =
           sameTurn.find((job) => !job.supersededBy && isActive(job)) ??
           sameTurn.at(-1);
@@ -349,6 +404,8 @@ export function createWorker(deps: {
             awaitingClick: false,
             summaryAttached: false,
             retryOf: matchingImage.id,
+            drawAccepted: undefined,
+            drawProtocol: undefined,
             replacesImageId: captured.imageId,
             replaceReplyImages: undefined,
             files: [],
@@ -398,6 +455,7 @@ export function createWorker(deps: {
           id: id(),
           eventKey,
           manual,
+          planOnly: captured.mode === "replan" || undefined,
           retryOf: manual ? previous?.id : undefined,
           replacesImageId: captured.imageId,
           replaceReplyImages: captured.mode === "replace" || undefined,

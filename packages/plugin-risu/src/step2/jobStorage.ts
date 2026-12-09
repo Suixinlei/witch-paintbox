@@ -1,3 +1,4 @@
+import { academy } from "../host/mvu";
 import type { GenerationJob } from "../domain/types";
 import type { Storage } from "../shared/storage";
 import { digestHex } from "../shared/webcrypto";
@@ -98,7 +99,14 @@ function createJobStorage(storage: Storage) {
           );
         }
       }
-      return expandJobIndex(value, (ref) => contexts.get(ref)!);
+      const jobs=expandJobIndex(value, (ref) => contexts.get(ref)!);
+      for(const job of jobs){
+        if(job.source?.characterId!==academy||!job.pair?.rawAssistantMessage)continue;
+        const raw=job.pair.rawAssistantMessage,close="</UpdateVariable>",at=raw.lastIndexOf(close),cut=at<0?0:at+close.length;
+        job.pair.rawAssistantMessage=raw.slice(0,cut)+raw.slice(cut).replace(/<statusData>[uc]\|[^<>]*?<\/statusData>/g,"");
+        delete job.statusBefore;
+      }
+      return jobs;
     },
     async write(jobs: GenerationJob[]) {
       try {

@@ -63,13 +63,19 @@ const readBacks = async (page: Page) =>
 /** Where the mock plans its two pictures, as offsets into the raw reply. */
 const boatPlan: [number, number] = [line.length + 2, reply.length];
 
-async function mockService(page: Page, planned = boatPlan) {
+/** `ownPlanEmpty`: the reply's own plan, made without a click, finds nothing worth a picture. */
+async function mockService(
+  page: Page,
+  planned = boatPlan,
+  ownPlanEmpty = false,
+  autoDraw = false,
+) {
   await page.route("**/e2e-paintbox/v1/**", async (route) => {
     const endpoint = new URL(route.request().url()).pathname.split("/").at(-1);
     if (endpoint === "health")
       return route.fulfill({ json: { version: 3, revision: "configured" } });
     if (endpoint === "preferences")
-      return route.fulfill({ json: { enabled: true } });
+      return route.fulfill({ json: { enabled: true, autoDraw } });
     // A picture that attaches without the asset kept at drawing time is read back from the history.
     if (endpoint === "image") {
       const { id } = route.request().postDataJSON();
@@ -84,6 +90,8 @@ async function mockService(page: Page, planned = boatPlan) {
       expect(body.risu.cardId).toBe("char-A");
       expect(body.maxImages).toBeUndefined();
       expect(body.draw).toBeUndefined();
+      if (ownPlanEmpty && body.risu.automatic)
+        return route.fulfill({ contentType, body: packet({ added: [] }) });
       return route.fulfill({
         contentType,
         body: packet({
@@ -104,13 +112,18 @@ async function mockService(page: Page, planned = boatPlan) {
         }),
       });
     }
-    expect(endpoint).toBe("images");
+    if (endpoint === "completed")
+      return route.fulfill({
+        json: {
+          results: body.ids.map((id: string) => ({ id, state: "done" })),
+        },
+      });
+    expect(endpoint).toBe("draws");
     expect(["red paper boat, lake", "pine tree reflections, lake"]).toContain(
       body.input.scene,
     );
     return route.fulfill({
-      contentType,
-      body: packet({ history: { id: body.history.id } }, [png]),
+      json: { id: body.history.id },
     });
   });
 }
@@ -132,8 +145,37 @@ const attached = (page: Page) =>
   jobs(page).then((list) =>
     list.filter((job) => job.attachmentState === "attached"),
   );
+/** The pictures a reply's plan names, shown as summaries and waiting for a click. */
+const planned = (page: Page) =>
+  jobs(page).then((list) =>
+    list.filter((job) => job.awaitingClick && job.summaryAttached),
+  );
+/** The reply's own button: every picture still waiting in its plan is drawn. */
+const drawReply = (page: Page) =>
+  page.evaluate(() => window.harness.request("replace", true));
 
-test("Risu automatically draws every planned image once and attaches them after the reply", async ({
+test("replanning replaces the waiting summaries and waits for a draw click", async ({
+  page,
+}) => {
+  await mockService(page);
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  await page.evaluate(() => window.harness.request("replan", true));
+  await expect
+    .poll(
+      async () => (await jobs(page)).filter((job) => job.supersededBy).length,
+    )
+    .toBe(2);
+  expect((await snapshot(page)).attachments.at(-1)).toMatchObject({
+    replacePlanned: true,
+  });
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
+  await drawReply(page);
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+});
+
+test("Risu plans a reply on its own, and the reply's button draws the whole plan", async ({
   page,
 }) => {
   await mockService(page);
@@ -142,28 +184,18 @@ test("Risu automatically draws every planned image once and attaches them after 
     window.harness.emitRaw(text);
     window.harness.emitRaw(text);
   }, reply);
-  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
   const [original, second] = await jobs(page);
   expect(original).toMatchObject({
-    awaitingClick: false,
+    awaitingClick: true,
     summaryAttached: true,
-    state: "complete",
+    state: "ready",
   });
-  expect(second).toMatchObject({ awaitingClick: false, state: "complete" });
-  const state = await snapshot(page);
-  // Only work that must not run twice stays in the host's small table of kept requests.
-  const repeatable = new Set(["/v1/history/image", "/v1/risu/portraits"]);
-  for (const call of state.calls.filter(({ kind }) => kind === "paintbox")) {
-    const request = call.payload as {
-      path: string;
-      method: string;
-      retainResult: boolean;
-    };
-    expect(request.retainResult).toBe(
-      request.method === "POST" && !repeatable.has(request.path),
-    );
-  }
-  expect(state.attachments[0]).toMatchObject({
+  expect(second).toMatchObject({ awaitingClick: true, state: "ready" });
+  // Planning alone draws nothing.
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
+  const shown = await snapshot(page);
+  expect(shown.attachments[0]).toMatchObject({
     expectedRawMessageText: reply,
     images: [
       { alt: "Paper boat", offset: line.length, planned: true, path: "" },
@@ -175,7 +207,26 @@ test("Risu automatically draws every planned image once and attaches them after 
       },
     ],
   });
-  for (const job of [original, second])
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  const drawn = await jobs(page);
+  expect(drawn).toHaveLength(2);
+  // The reply's button draws the plan it already has, one picture after the other.
+  expect(await requests(page, "/v1/plan")).toHaveLength(1);
+  expect(
+    (await requests(page, "/v1/risu/draws")).map(
+      (request) => request.input?.scene,
+    ),
+  ).toEqual(["red paper boat, lake", "pine tree reflections, lake"]);
+  const state = await snapshot(page);
+  for (const job of drawn) {
+    expect(job).toMatchObject({
+      awaitingClick: false,
+      manual: true,
+      state: "complete",
+      attachmentState: "attached",
+    });
+    // Each picture takes the place of its own summary.
     expect(state.attachments).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -183,6 +234,7 @@ test("Risu automatically draws every planned image once and attaches them after 
         }),
       ]),
     );
+  }
   await page.reload();
   await expect(
     page.getByRole("button", { name: "服务连接", exact: true }),
@@ -190,12 +242,153 @@ test("Risu automatically draws every planned image once and attaches them after 
   await page.evaluate((text) => window.harness.emitRaw(text), reply);
   await expect.poll(async () => (await jobs(page)).length).toBe(2);
   const finished = await snapshot(page);
-  const plans = await requests(page, "/v1/plan");
-  expect(plans).toHaveLength(1);
-  expect(plans[0].risu).toEqual({ cardId: "char-A", automatic: true });
-  expect(await requests(page, "/v1/images")).toHaveLength(2);
+  expect((await requests(page, "/v1/plan"))[0]?.risu).toEqual({
+    cardId: "char-A",
+    automatic: true,
+  });
+  expect(await requests(page, "/v1/plan")).toHaveLength(1);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(2);
   expect(finished.calls.filter(({ kind }) => kind === "fetch")).toEqual([]);
+  // Only work that must not run twice stays in the host's small table of kept requests.
+  const repeatable = new Set([
+    "/v1/history/image",
+    "/v1/risu/portraits",
+    "/v1/risu/draws",
+    "/v1/risu/completed",
+  ]);
+  for (const call of finished.calls.filter(({ kind }) => kind === "paintbox")) {
+    const request = call.payload as {
+      path: string;
+      method: string;
+      retainResult: boolean;
+    };
+    expect(request.retainResult).toBe(
+      request.method === "POST" && !repeatable.has(request.path),
+    );
+  }
 });
+
+test("automatic drawing attaches every planned picture without a click", async ({
+  page,
+}) => {
+  await mockService(page, boatPlan, false, true);
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  expect(await requests(page, "/v1/plan")).toHaveLength(1);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(2);
+});
+
+test("a plan still waiting keeps waiting through a reload", async ({
+  page,
+}) => {
+  await mockService(page);
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "服务连接", exact: true }),
+  ).toBeVisible();
+  // The reply comes back as the page shows it; its plan is still the one made before.
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await jobs(page)).length).toBe(2);
+  expect(
+    (await jobs(page)).map((job) => [job.awaitingClick, job.state]),
+  ).toEqual([
+    [true, "ready"],
+    [true, "ready"],
+  ]);
+  expect(await requests(page, "/v1/plan")).toHaveLength(1);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+});
+
+test("a reply's own planning that a reload cut short is asked for again when the page comes back", async ({
+  page,
+}) => {
+  let held = true;
+  let release: () => void = () => {};
+  let shown: () => void = () => {};
+  const replyShown = new Promise<void>((resolve) => {
+    shown = resolve;
+  });
+  await mockService(page);
+  await page.route("**/e2e-paintbox/v1/**", async (route) => {
+    const endpoint = new URL(route.request().url()).pathname.split("/").at(-1);
+    // The first answer is still on its way when the page is reloaded; the one after waits for the reply to be shown.
+    if (endpoint === "plan" && held) {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return route.abort().catch(() => {});
+    }
+    if (endpoint === "plan") await replyShown;
+    return route.fallback();
+  });
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect
+    .poll(async () => (await jobs(page))[0]?.modelRequestState)
+    .toBe("started");
+  expect(await requests(page, "/v1/plan")).toHaveLength(1);
+  held = false;
+  await page.reload();
+  release();
+  await expect(
+    page.getByRole("button", { name: "服务连接", exact: true }),
+  ).toBeVisible();
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  shown();
+  await expect.poll(async () => (await jobs(page)).length).toBe(2);
+  expect(await planned(page)).toHaveLength(2);
+  expect(
+    (await jobs(page)).map((job) => [job.state, job.awaitingClick, job.error]),
+  ).toEqual([
+    ["ready", true, undefined],
+    ["ready", true, undefined],
+  ]);
+  // The plan was asked for once more, and nothing was drawn.
+  expect(await requests(page, "/v1/plan")).toHaveLength(2);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
+});
+
+for (const failures of [1, 3])
+  test(`a reply's own planning that fails ${failures === 1 ? "is asked again and then succeeds" : "is left as failed once its tries are used up"}`, async ({
+    page,
+  }) => {
+    let left = failures;
+    await mockService(page);
+    await page.route("**/e2e-paintbox/v1/**", async (route) => {
+      if (
+        new URL(route.request().url()).pathname.endsWith("/plan") &&
+        left-- > 0
+      )
+        return route.fulfill({
+          status: 502,
+          json: { error: "配图模型没有回答" },
+        });
+      return route.fallback();
+    });
+    await installFixture(page);
+    await page.evaluate((text) => window.harness.emitRaw(text), reply);
+    const states = async () => (await jobs(page)).map((job) => job.state);
+    await expect
+      .poll(async () => (await states()).join(","), { timeout: 45_000 })
+      .toBe(failures === 1 ? "ready,ready" : "error");
+    // Asked for again after each failure, up to twice; nothing is drawn either way.
+    expect(await requests(page, "/v1/plan")).toHaveLength(
+      failures === 1 ? 2 : 3,
+    );
+    expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
+    if (failures === 3)
+      expect((await jobs(page))[0]).toMatchObject({
+        error: "配图模型没有回答",
+        planAttempts: 2,
+      });
+    else expect(await planned(page)).toHaveLength(2);
+  });
 
 test("only the story reaches planning when a preset wraps it in other blocks", async ({
   page,
@@ -224,7 +417,7 @@ test("only the story reaches planning when a preset wraps it in other blocks", a
   await mockService(page, [endOf(line) + 2, endOf(pines)]);
   await installFixture(page);
   await page.evaluate((text) => window.harness.emitRaw(text), outlined);
-  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
   // The two story lines are all the service sees, at their original offsets.
   const [plan] = await requests(page, "/v1/plan");
   const original = plan?.original ?? "";
@@ -266,11 +459,11 @@ test("the status blocks of a reply and of the reply before it reach planning bes
     ({ reply, earlier }) => window.harness.emitRaw(reply, "reply-1", earlier),
     { reply: wrapped, earlier: "OLDER_ASSISTANT\r\n" + earlierStatus },
   );
-  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
   // The story is unchanged and the status blocks travel beside it, never inside it.
   const first = (await requests(page, "/v1/plan"))[0];
-  const planned = first?.original ?? "";
-  expect(planned.split("\r\n").filter((row) => row.trim())).toEqual([
+  const plannedText = first?.original ?? "";
+  expect(plannedText.split("\r\n").filter((row) => row.trim())).toEqual([
     line,
     pines,
   ]);
@@ -284,10 +477,9 @@ test("the status blocks of a reply and of the reply before it reach planning bes
   for (const name of snapshots)
     expect(JSON.parse(files[name]).statusBefore).toBe(earlierStatus);
   // A request made by hand carries only the display text and reads both back from the chat.
-  const result = await page.evaluate(() =>
-    window.harness.request("replace", true),
-  );
-  expect(result).toMatchObject({ accepted: true });
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
   await expect
     .poll(async () => (await requests(page, "/v1/plan")).length)
     .toBe(2);
@@ -358,13 +550,13 @@ test("a plan that waits for a reload still carries the earlier status saved with
   });
 });
 
-test("regenerating one picture reuses its saved prompt and replaces only that picture", async ({
+test("a summary's button draws that one picture, and the reply's button then draws the rest", async ({
   page,
 }) => {
   await mockService(page);
   await installFixture(page);
   await page.evaluate((text) => window.harness.emitRaw(text), reply);
-  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
   const [boat, pines] = await jobs(page);
   const result = await page.evaluate(
     (imageId) => window.harness.request("regenerate", true, imageId),
@@ -392,17 +584,24 @@ test("regenerating one picture reuses its saved prompt and replaces only that pi
   expect(
     after.find((job) => job.id === pines.id)?.supersededBy,
   ).toBeUndefined();
-  // Only the chosen picture is drawn again, from the prompt saved with it.
+  // Only the chosen picture is drawn, from the prompt saved with it.
   expect(await requests(page, "/v1/plan")).toHaveLength(1);
-  const draws = await requests(page, "/v1/images");
-  expect(draws).toHaveLength(3);
-  expect(draws[2].input?.scene).toBe("red paper boat, lake");
+  let draws = await requests(page, "/v1/risu/draws");
+  expect(draws).toHaveLength(1);
+  expect(draws[0].input?.scene).toBe("red paper boat, lake");
   expect((await snapshot(page)).attachments.at(-1)).toMatchObject({
     replaceImageIds: expect.arrayContaining([
       replacement!.id + ":0",
       boat.id + ":0",
     ]),
   });
+  // The reply's button leaves the picture already made alone.
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  draws = await requests(page, "/v1/risu/draws");
+  expect(draws).toHaveLength(2);
+  expect(draws[1].input?.scene).toBe("pine tree reflections, lake");
+  expect(await requests(page, "/v1/plan")).toHaveLength(1);
 });
 
 test("filling the latest reply reuses its finished pictures", async ({
@@ -411,6 +610,8 @@ test("filling the latest reply reuses its finished pictures", async ({
   await mockService(page);
   await installFixture(page);
   await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
   await expect.poll(async () => (await attached(page)).length).toBe(2);
   await page.getByRole("button", { name: "配图", exact: true }).click();
   await page
@@ -419,19 +620,93 @@ test("filling the latest reply reuses its finished pictures", async ({
   await expect(page.getByRole("status")).toHaveText("已确认最新回复的配图任务");
   expect(await jobs(page)).toHaveLength(2);
   expect(await requests(page, "/v1/plan")).toHaveLength(1);
-  expect(await requests(page, "/v1/images")).toHaveLength(2);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(2);
 });
 
-test("replanning a reply draws a new set and replaces the old pictures in one step", async ({
+test("the floor sends both planned draws before either image returns", async ({
+  page,
+}) => {
+  await mockService(page);
+  let received = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/e2e-paintbox/v1/risu/draws", async (route) => {
+    received++;
+    await gate;
+    await route.fallback();
+  });
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  try {
+    expect(await drawReply(page)).toMatchObject({ accepted: true });
+    await expect.poll(() => received).toBe(2);
+  } finally {
+    release();
+  }
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+});
+
+test("lost receipts, status replies and image downloads reuse both original ids", async ({
+  page,
+}) => {
+  await mockService(page);
+  const seen = new Map<string, number>();
+  let droppedReceipt = false;
+  let droppedQuery = false;
+  let droppedImage = false;
+  let grouped = false;
+  await page.route("**/e2e-paintbox/v1/risu/draws", async (route) => {
+    const id = route.request().postDataJSON().history.id;
+    seen.set(id, (seen.get(id) ?? 0) + 1);
+    if (!droppedReceipt) {
+      droppedReceipt = true;
+      return route.abort();
+    }
+    return route.fallback();
+  });
+  await page.route("**/e2e-paintbox/v1/risu/completed", async (route) => {
+    const { ids } = route.request().postDataJSON();
+    if (!grouped && ids.length < 2)
+      return route.fulfill({ json: { results: [] } });
+    grouped = true;
+    if (!droppedQuery) {
+      droppedQuery = true;
+      return route.abort();
+    }
+    return route.fallback();
+  });
+  await page.route("**/e2e-paintbox/v1/history/image", async (route) => {
+    if (!droppedImage) {
+      droppedImage = true;
+      return route.abort();
+    }
+    return route.fallback();
+  });
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  await drawReply(page);
+  await expect
+    .poll(async () => (await attached(page)).length, { timeout: 20000 })
+    .toBe(2);
+  expect(grouped && droppedQuery && droppedImage).toBe(true);
+  expect([...seen.values()].sort()).toEqual([1, 2]);
+});
+
+test("once its plan is drawn, the reply's button plans the reply again and replaces the old pictures in one step", async ({
   page,
 }) => {
   await mockService(page);
   await installFixture(page);
   await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
   await expect.poll(async () => (await attached(page)).length).toBe(2);
-  const result = await page.evaluate(() =>
-    window.harness.request("replace", true),
-  );
+  // Nothing of the plan is left to draw, so the button asks for a new one.
+  const result = await drawReply(page);
   expect(result).toMatchObject({ accepted: true });
   await expect
     .poll(
@@ -457,15 +732,32 @@ test("replanning a reply draws a new set and replaces the old pictures in one st
   const plans = await requests(page, "/v1/plan");
   expect(plans).toHaveLength(2);
   expect(plans[1].risu).toEqual({ cardId: "char-A", automatic: false });
-  expect(await requests(page, "/v1/images")).toHaveLength(4);
-  // Each picture's asset was saved as it arrived: the whole batch attaches without a read-back.
-  expect(await readBacks(page)).toHaveLength(0);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(4);
+  // Each finished ID is downloaded once; attaching the set needs no extra history reads.
+  expect(await readBacks(page)).toHaveLength(4);
   expect(after.map((job) => job.imageAssets)).toEqual([
     ["assets/image-1.png"],
     ["assets/image-2.png"],
     ["assets/image-3.png"],
     ["assets/image-4.png"],
   ]);
+});
+
+test("the reply's button plans the reply when its own plan found nothing to draw", async ({
+  page,
+}) => {
+  await mockService(page, boatPlan, true);
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect
+    .poll(async () => (await jobs(page))[0]?.noIllustrations)
+    .toBe(true);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
+  expect(await drawReply(page)).toMatchObject({ accepted: true });
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  const plans = await requests(page, "/v1/plan");
+  expect(plans.map((plan) => plan.risu?.automatic)).toEqual([true, false]);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(2);
 });
 
 test("pictures that finished without their asset are read back from the history when they attach", async ({
@@ -525,7 +817,7 @@ test("pictures that finished without their asset are read back from the history 
   ]);
   // A picture that is already made is neither planned nor drawn again.
   expect(await requests(page, "/v1/plan")).toHaveLength(0);
-  expect(await requests(page, "/v1/images")).toHaveLength(0);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(0);
 });
 
 test("real Paintbox planning, NovelAI PNG and Risu attachment", async ({

@@ -22,7 +22,11 @@ export function createGenerationService(deps: {
   state: GenerationState;
 }) {
   const { api, storage, runtime, state } = deps;
-  const paintbox = createPaintbox(api, () => state.paintboxConnection);
+  const paintbox = createPaintbox(
+    api,
+    () => state.paintboxConnection,
+    () => runtime.disposed,
+  );
   // Finished jobs still answer regenerate and fill on their reply, so bound how many are kept.
   const FinishedJobsKept = 80;
   function pruneFinishedJobs() {
@@ -128,7 +132,7 @@ export function createGenerationService(deps: {
         : failure?.error ||
           failure?.attachmentError ||
           (job.awaitingClick
-            ? "配图概括已就绪，点击生图后生成图片"
+            ? "配图概括已就绪：点「本楼全部生图」画出这一楼的全部，点某个概括的「生图」只画那一张"
             : job.noIllustrations
               ? "本楼未选取配图"
               : statusLabel[job.state] || job.state),
@@ -160,22 +164,38 @@ export function createGenerationService(deps: {
   const preview = createPreview({ ...deps, worker, paintbox });
   async function recover() {
     state.enabled = state.paintboxConnection
-      ? await paintbox.preferences().catch(() => false)
+      ? await paintbox
+          .preferences()
+          .then((prefs) => prefs.enabled)
+          .catch(() => false)
       : false;
     let changed = false;
     for (const job of state.jobs) {
-      // Plans made before automatic drawing still wait for a click after a reload.
-      if (job.state === "ready" && !job.manual && job.awaitingClick !== false) {
+      // Legacy automatic plans did not record explicit consent to draw.
+      // Recovery then saves, which also moves a file from before the shared snapshots to today's form.
+      if (
+        job.state === "ready" &&
+        !job.autoDraw &&
+        !job.manual &&
+        !job.supersededBy
+      ) {
         job.awaitingClick = true;
         changed = true;
       }
       if (job.state !== "error" && job.modelRequestState === "started") {
-        job.state = "error";
-        job.error = "上次配图请求结果未保存，未自动重发";
+        if (!job.manual && !job.illustration && job.state === "preparing") {
+          // A plan made for a reply on its own draws nothing, so one a reload cut short is asked for again.
+          job.state = "pending";
+          delete job.modelRequestState;
+        } else {
+          job.state = "error";
+          job.error = "上次配图请求结果未保存，未自动重发";
+        }
         changed = true;
       }
       if (job.state === "submitting") {
         // The service keeps the picture made for this job's id and answers a repeat request with it.
+        job.drawProtocol ??= "legacy-result";
         job.state = "ready";
         job.error = "";
         changed = true;
@@ -191,7 +211,11 @@ export function createGenerationService(deps: {
       }
     }
     for (const job of state.jobs.filter(
-      (job) => job.awaitingClick && !job.summaryAttached && job.illustration,
+      (job) =>
+        !job.supersededBy &&
+        job.awaitingClick &&
+        !job.summaryAttached &&
+        job.illustration,
     )) {
       try {
         await attachments.attachPlannedSummaries([job]);
@@ -199,10 +223,12 @@ export function createGenerationService(deps: {
         runtime.status = errorText(error);
       }
     }
-    for (const job of state.jobs.filter((job) =>
-      ["pending", "preparing", "ready", "submitting", "uncertain"].includes(
-        job.state,
-      ),
+    for (const job of state.jobs.filter(
+      (job) =>
+        !job.supersededBy &&
+        ["pending", "preparing", "ready", "submitting", "uncertain"].includes(
+          job.state,
+        ),
     ))
       await publishMessageImageStatus(job);
     void attachments.reconcileInlineImages();
@@ -214,7 +240,10 @@ export function createGenerationService(deps: {
       await storage.write("paintbox-connection", connection);
       state.paintboxConnection = connection;
       // Jobs queued while the service was out of reach start once it allows.
-      state.enabled = await paintbox.preferences().catch(() => false);
+      state.enabled = await paintbox
+        .preferences()
+        .then((prefs) => prefs.enabled)
+        .catch(() => false);
       runtime.status = "已连接魔女画匣独立服务";
       worker.drainAutomatic();
     } catch (error) {

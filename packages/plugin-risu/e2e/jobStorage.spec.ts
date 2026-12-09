@@ -231,7 +231,7 @@ test("a snapshot that also carries settings stays in use as it is", async ({
   ).toHaveLength(0);
 });
 
-test("automatic ready jobs keep their automatic mode after reload", async ({
+test("a plan made without a click waits for one after a reload, however it was saved", async ({
   page,
 }) => {
   await seedLegacyJobs(page);
@@ -249,15 +249,19 @@ test("automatic ready jobs keep their automatic mode after reload", async ({
   await expect(
     page.getByRole("heading", { name: "魔女画匣", exact: true }),
   ).toBeVisible();
-  const records = await page.evaluate(() =>
-    JSON.parse(window.harness.snapshot().files["automatic-jobs"]),
-  );
-  expect(records).toHaveLength(120);
-  expect(
-    records.every(
-      (job: { awaitingClick: boolean }) => job.awaitingClick === false,
-    ),
-  ).toBe(true);
+  const waiting = () =>
+    page.evaluate(() => {
+      const records = JSON.parse(
+        window.harness.snapshot().files["automatic-jobs"],
+      );
+      return [
+        records.length,
+        records.every(
+          (job: { awaitingClick?: boolean }) => job.awaitingClick === true,
+        ),
+      ];
+    });
+  await expect.poll(waiting).toEqual([120, true]);
 });
 
 test("a persistent recovery write failure keeps the plugin open and the original plans recoverable", async ({

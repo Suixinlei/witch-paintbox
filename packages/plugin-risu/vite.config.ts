@@ -14,7 +14,7 @@ export default defineConfig({
     sourcemap: true,
     rollupOptions: {
       output: {
-        banner: `//@name ${metadata.name}\n//@display-name ${metadata.displayName}\n//@api ${metadata.api}\n//@version ${metadata.version}`,
+        banner: `//@name ${metadata.name}\n//@display-name ${metadata.displayName}\n//@api ${metadata.api}\n//@allowed-ipc variable_panel\n//@version ${metadata.version}`,
       },
     },
   },

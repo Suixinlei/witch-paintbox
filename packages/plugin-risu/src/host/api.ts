@@ -13,6 +13,8 @@ export interface NativeFetchOptions extends RequestInit {
   retainResult?: boolean;
 }
 export interface RisuApi {
+  postPluginChannelMessage?(name:string,channel:string,data:unknown):Promise<void>;
+  addPluginChannelListener?(channel:string,listener:(v:{request:string;state?:Record<string,unknown>;settled?:boolean;error?:string},meta:{sender:string})=>void):Promise<void>;
   readServerFile(name: string): Promise<string | null>;
   writeServerFile(name: string, value: string): Promise<void>;
   getCurrentCharacterIndex(): Promise<number>;
@@ -40,6 +42,7 @@ export interface RisuApi {
       order?: number;
     }[];
     replaceImageIds: string[];
+    replacePlanned?: boolean;
     replaceAll?: boolean;
   }): Promise<{ attached: boolean; reason?: string }>;
   setMessageImageStatus(options: {

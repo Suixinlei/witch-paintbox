@@ -60,10 +60,14 @@ export interface ImageFile {
 export interface GenerationJob {
   id: string;
   eventKey: string;
+  /** Asked for by hand: it is planned and drawn without a wait, whether or not automatic illustration is on. */
   manual: boolean;
+  planOnly?: boolean;
   retryOf?: string;
   createdAt: number;
   state: JobState;
+  drawProtocol?: "inbox" | "legacy-result";
+  drawAccepted?: boolean;
   source: Source;
   pair: Pair;
   /** Status blocks of the latest earlier reply that carries any, for the planner. */
@@ -80,10 +84,16 @@ export interface GenerationJob {
   serviceImageId?: string;
   modelRequestState?: "started" | "complete";
   modelCallCount?: number;
+  /** Answers a reply's own planning did not get; it is asked again a set number of times. */
+  planAttempts?: number;
+  /** Not before this moment is a reply's own planning asked again after a failed answer. */
+  planNotBefore?: number;
   error?: string;
   completedAt?: number;
   attachmentState?: string;
+  /** A plan made for a reply on its own waits for a click before any of its pictures is drawn. */
   awaitingClick?: boolean;
+  autoDraw?: boolean;
   summaryAttached?: boolean;
   attachmentError?: string;
   attachedAt?: number;

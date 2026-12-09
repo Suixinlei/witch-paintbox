@@ -1,3 +1,4 @@
+import {academy, readFloor, type FloorRef} from "../host/mvu";
 import type { Illustration, Pair } from "../domain/types";
 import type { RisuApi } from "../host/api";
 import { statusBlocks } from "../shared/text";
@@ -16,19 +17,6 @@ export interface Portrait {
   full?: string;
   /** Width over height of the copy. */
   ratio: number;
-}
-
-export function imageDataUrl({
-  bytes,
-  mime,
-}: {
-  bytes: Uint8Array;
-  mime: string;
-}) {
-  const parts: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 8192)
-    parts.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
-  return `data:${mime};base64,${btoa(parts.join(""))}`;
 }
 
 const mimeTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -146,8 +134,9 @@ function sourceForPlan(pair: Pair) {
 }
 
 export function createPaintbox(
-  api: Pick<RisuApi, "nativeFetch">,
+  api: Pick<RisuApi, "nativeFetch"|"postPluginChannelMessage"|"addPluginChannelListener">,
   connection: () => PaintboxConnection | undefined,
+  disposed = () => false,
 ) {
   /**
    * The host keeps each retained request, finished or not, in a table of 64 for ten minutes after it
@@ -191,7 +180,10 @@ export function createPaintbox(
         typeof payload.error === "string"
           ? payload.error
           : null;
-      throw new Error(message || `独立服务请求失败（HTTP ${response.status}）`);
+      throw Object.assign(
+        new Error(message || `独立服务请求失败（HTTP ${response.status}）`),
+        { status: response.status },
+      );
     }
     return response;
   }
@@ -211,11 +203,14 @@ export function createPaintbox(
     pair: Pair,
     risu: { cardId: string; automatic: boolean },
     statusBefore?: string,
+    floor?:FloorRef,
   ): Promise<Illustration[]> {
     const original = sourceForPlan(pair);
     if (!original.trim()) return [];
     // The status blocks stay out of the story: they dress its people instead of carrying pictures.
     const reply = statusBlocks(pair.rawAssistantMessage ?? "");
+    if(risu.cardId===academy&&!floor)throw Error("缺少目标楼标识");
+    const mvu=risu.cardId===academy&&floor?await readFloor(api,risu.cardId,floor,pair.rawAssistantMessage??pair.assistantMessage):undefined;
     const status = {
       ...(reply ? { reply } : {}),
       ...(statusBefore ? { before: statusBefore } : {}),
@@ -227,9 +222,10 @@ export function createPaintbox(
           original,
           excludedTags: [],
           risu,
-          ...(reply || statusBefore ? { status } : {}),
+          ...(mvu?{mvu}:reply || statusBefore ? { status } : {}),
         },
-        320_000,
+        // The service lets the model think for up to 30 minutes; the answer must still arrive after that.
+        1_860_000,
       ),
     );
     if (
@@ -272,25 +268,139 @@ export function createPaintbox(
     });
   }
 
-  async function draw(
-    input: object,
-    history: {
-      id: string;
-      markerKey: string;
-      title: string;
-      scenePrompt: string;
-      sourceName: string;
-    },
-  ) {
-    const { value, images } = await unpack(
-      await request("images", { input, history }, 600_000),
+  type DrawHistory = {
+    id: string;
+    markerKey: string;
+    title: string;
+    scenePrompt: string;
+    sourceName: string;
+  };
+  type DrawResult = Awaited<ReturnType<typeof image>> & { id: string };
+  type Pending = {
+    input: object;
+    history: DrawHistory;
+    accepted: boolean;
+    onAccepted: () => Promise<void>;
+    resolve: (result: DrawResult) => void;
+    reject: (error: unknown) => void;
+  };
+  const pending = new Map<string, Pending>();
+  let polling = false;
+  const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 1500));
+  function permanent(error: unknown) {
+    const status = (error as { status?: number })?.status;
+    return (
+      status !== undefined &&
+      status >= 400 &&
+      status < 500 &&
+      ![408, 429].includes(status)
     );
-    const persisted = record(value.history);
-    if (persisted.id !== history.id || images.length !== 1) throw invalid();
-    return {
-      image: { id: history.id, ...images[0] },
-      error: typeof persisted.error === "string" ? persisted.error : undefined,
-    };
+  }
+  async function submit(job: Pending) {
+    try {
+      const response = await request(
+        "risu/draws",
+        { input: job.input, history: job.history },
+        15000,
+        undefined,
+        false,
+      );
+      if ((await response.json()).id !== job.history.id) throw invalid();
+    } catch (error) {
+      if (permanent(error)) {
+        pending.delete(job.history.id);
+        job.reject(error);
+      }
+      return;
+    }
+    if (disposed()) return;
+    job.accepted = true;
+    try {
+      await job.onAccepted();
+    } catch (error) {
+      pending.delete(job.history.id);
+      job.reject(error);
+    }
+  }
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      while (pending.size && !disposed()) {
+        const unsent = [...pending.values()].filter((job) => !job.accepted);
+        for (let i = 0; i < unsent.length && !disposed(); i += 8)
+          await Promise.all(unsent.slice(i, i + 8).map(submit));
+        const acceptedIds = [...pending.values()]
+          .filter((job) => job.accepted)
+          .map((job) => job.history.id);
+        for (let i = 0; i < acceptedIds.length && !disposed(); i += 8192) {
+          const ids = acceptedIds.slice(i, i + 8192);
+          try {
+            const response = await request(
+              "risu/completed",
+              { ids },
+              15000,
+              undefined,
+              false,
+            );
+            const { results } = await response.json();
+            for (const item of results) {
+              const job = pending.get(item.id);
+              if (!job || disposed()) continue;
+              if (item.state === "done") {
+                try {
+                  const bytes = await image(item.id);
+                  job.resolve({ ...bytes, id: item.id });
+                } catch (error) {
+                  if (
+                    !permanent(error) &&
+                    !(
+                      error instanceof Error &&
+                      error.message === "独立服务中找不到这张原图"
+                    )
+                  )
+                    continue;
+                  job.reject(error);
+                }
+              } else
+                job.reject(
+                  Error(item.error || "无法确认已接收任务的结果，未重新绘制"),
+                );
+              pending.delete(item.id);
+            }
+          } catch (error) {
+            if (permanent(error))
+              for (const id of ids) {
+                pending.get(id)?.reject(error);
+                pending.delete(id);
+              }
+          }
+        }
+        if (pending.size) await pause();
+      }
+    } finally {
+      polling = false;
+    }
+  }
+  function draw(
+    input: object,
+    history: DrawHistory,
+    accepted: boolean,
+    onAccepted: () => Promise<void>,
+  ): Promise<DrawResult> {
+    return new Promise((resolve, reject) => {
+      pending.set(history.id, {
+        input,
+        history,
+        accepted,
+        onAccepted,
+        resolve,
+        reject,
+      });
+      setTimeout(() => {
+        void poll();
+      }, 0);
+    });
   }
 
   /**
@@ -316,7 +426,7 @@ export function createPaintbox(
       await (await request("risu/preferences", null, 5000)).json(),
     );
     if (typeof data.enabled !== "boolean") throw invalid();
-    return data.enabled;
+    return { enabled: data.enabled, autoDraw: data.autoDraw === true };
   }
 
   /** Portraits of one card as links the page loads itself; the service answers without them while `revision` is current. */
