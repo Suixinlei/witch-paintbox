@@ -60,8 +60,12 @@
               <fieldset disabled>
                 <div class="setting-list">
                   <label class="setting">
-                    <span><strong>回复后自动配图</strong><small>回复完成后自动让模型挑选画面、写好配图概括；图片仍由你在楼层里点击生成。会消耗正文处理模型的额度。</small></span>
+                    <span><strong>自动规划</strong><small>回复完成后自动让模型挑选画面、写好配图概括。会消耗正文处理模型的额度。</small></span>
                     <input type="checkbox" name="enabled">
+                  </label>
+                  <label class="setting">
+                    <span><strong>自动画图</strong><small>自动规划完成后，生成本楼选中的全部配图。关闭时可在楼层里点击生图。</small></span>
+                    <input type="checkbox" name="autoDraw">
                   </label>
                   <label class="setting">
                     <span><strong>动态画幅</strong><small>由模型按画面内容决定每张图的尺寸；关闭后统一使用全局「生图 API 与参数」里的画幅。</small></span>

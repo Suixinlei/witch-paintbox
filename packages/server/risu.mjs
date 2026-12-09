@@ -5,17 +5,17 @@ import sharp from 'sharp';
 import { isSharedOutfitReference } from '@witch-paintbox/plugin-sifang/runtime/anchor-store.js';
 import { bounds, invalid, object, RequestError, text } from './request.mjs';
 
-export const risuDefaults = { enabled: false, maxIllustrations: 3, dynamicSize: true, maxInputChars: 100_000, statusPortraits: true };
+export const risuDefaults = { enabled: false, autoDraw: false, maxIllustrations: 3, dynamicSize: true, maxInputChars: 100_000, statusPortraits: true };
 export const risuCardId = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 
 function preferences(value) {
   // statusPortraits was added after the first saves; a save without it keeps the panel portraits on.
-  value = { statusPortraits: true, ...value };
-  if (!object(value) || typeof value.enabled !== 'boolean' || !bounds(value.maxIllustrations, 1, 6)
+  value = { autoDraw: false, statusPortraits: true, ...value };
+  if (!object(value) || typeof value.enabled !== 'boolean' || typeof value.autoDraw !== 'boolean' || !bounds(value.maxIllustrations, 1, 6)
     || typeof value.dynamicSize !== 'boolean' || !bounds(value.maxInputChars, 1000, 262144)
     || typeof value.statusPortraits !== 'boolean') invalid();
-  const { enabled, maxIllustrations, dynamicSize, maxInputChars, statusPortraits } = value;
-  return { enabled, maxIllustrations, dynamicSize, maxInputChars, statusPortraits };
+  const { enabled, autoDraw, maxIllustrations, dynamicSize, maxInputChars, statusPortraits } = value;
+  return { enabled, autoDraw, maxIllustrations, dynamicSize, maxInputChars, statusPortraits };
 }
 
 function cardRecord(value, legacy = false) {

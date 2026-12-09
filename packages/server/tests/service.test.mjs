@@ -11,6 +11,7 @@ import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import sharp from 'sharp';
 import { defaultAllImageSettings } from '@witch-paintbox/plugin-sifang/runtime/image-settings.js';
+import { registerBuiltinLayers } from '@witch-paintbox/plugin-sifang/runtime/builtin-layers.js';
 import { defaultModelSettings, modelPresetSettings, validateAllModelSettings } from '@witch-paintbox/plugin-sifang/runtime/model-settings.js';
 import { defaultSettings } from '@witch-paintbox/plugin-sifang/runtime/settings.js';
 import { DRAW_INTERVAL_MS, fetchNovelAI } from '../request.mjs';
@@ -24,6 +25,7 @@ import { imagePlanningInput } from '@witch-paintbox/plugin-sifang/runtime/image-
 import { setServiceRasterDecoder } from '@witch-paintbox/plugin-sifang/runtime/raster-image.js';
 import { PACKET_TYPE, packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
 import { openRisuConfig, risuDefaults, risuLibrary } from '../risu.mjs';
+import { createImageJobs } from '../jobs.mjs';
 
 test('Risu migrates old character outfits once, backs up the original and preserves card isolation', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'paintbox-risu-migration-'));
@@ -166,7 +168,7 @@ test('Risu portraits endpoint serves panel-sized copies of one card, honours the
     for (const body of [{}, { cardId: 'not an id' }, { cardId: 'card-0', revision: 7 }]) {
       assert.equal((await send('risu/portraits', body)).status, 400);
     }
-    const off = { enabled: false, maxIllustrations: 3, dynamicSize: true, maxInputChars: 100000, statusPortraits: false };
+    const off = { enabled: false, autoDraw: true, maxIllustrations: 3, dynamicSize: true, maxInputChars: 100000, statusPortraits: false };
     const saved = await send('admin/risu/preferences', { revision: 'rev-1', preferences: off }, token);
     assert.equal(saved.status, 200);
     const next = (await saved.json()).revision;
@@ -340,6 +342,8 @@ test('standalone service plans once, returns a binary image once and keeps histo
         if (body.input === 'cancelled caller') onActiveCancelFixture?.();
         await wait(75);
         if (body.input === 'broken result') { res.writeHead(429).end(); return; }
+        // The global brushwork prefix precedes the scene once the style below is saved.
+        if (body.input.endsWith('dropped connection')) { req.socket.destroy(); return; }
         res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(jpeg);
         return;
       } finally { activeDraws--; finishedDrawAt = performance.now(); }
@@ -355,6 +359,7 @@ test('standalone service plans once, returns a binary image once and keeps histo
   const origin = 'https://fixture.invalid';
   let child;
   let url;
+  let serviceLog = '';
   async function start() {
     child = spawn(process.execPath, [fileURLToPath(new URL('../index.mjs', import.meta.url))], { env: {
       ...process.env, PAINTBOX_TOKEN: token, PAINTBOX_RISU_TOKEN: risuToken, PAINTBOX_HOST: '127.0.0.1', PAINTBOX_PORT: '0', PAINTBOX_ORIGINS: origin,
@@ -364,7 +369,7 @@ test('standalone service plans once, returns a binary image once and keeps histo
       const timer = setTimeout(() => reject(new Error('Service startup timed out')), 5000);
       let log = '';
       let stderr = '';
-      child.stderr.on('data', part => { stderr += part.toString(); });
+      child.stderr.on('data', part => { stderr += part.toString(); serviceLog += part.toString(); });
       child.stdout.on('data', part => {
         log += part.toString();
         const address = /127\.0\.0\.1:(\d+)/.exec(log);
@@ -685,6 +690,14 @@ test('standalone service plans once, returns a binary image once and keeps histo
     assert.ok(withStatus.includes(escaped(`</角色站位协议>\n\n<状态栏原文>\n〔本楼结束时〕\n${replyStatus}\n〔上一楼结束时〕\n${earlierStatus}\n</状态栏原文>\n\n本次最多规划 1 张图`)));
     assert.equal((await send('plan', statusPlan({ before: earlierStatus }), risu)).status, 200);
     assert.ok(JSON.stringify(calls.at(-1).body.tools).includes(escaped(`\n\n<状态栏原文>\n〔上一楼结束时〕\n${earlierStatus}\n</状态栏原文>\n\n本次最多规划`)));
+    const fullState={场景:{时间:'18:40',出场人物:['phoebe']},人物:{phoebe:{穿戴:'黑色外套'}},主角:{上限:90},物品:{大册:'存'.repeat(17000)},约定:{明早:'图书馆'}};
+    assert.equal((await send('plan',{...statusPlan(undefined),mvu:{state:fullState,settled:true}},risu)).status,200);
+    const fullPrompt=JSON.stringify(calls.at(-1).body.tools);
+    const toolSpec=calls.at(-1).body.tools[0].function;
+    const stateLeaf=toolSpec.description+Object.entries(toolSpec.parameters.properties).filter(([key])=>key.startsWith('context_vol_')).map(([,v])=>v.description.replace(/^\[Specification Segment Volume \d+\]\n/,'')).join('');
+    const candidate=stateLeaf.split('本楼已结算〕').at(-1).trimStart().split('\n')[0];
+    assert.deepEqual(JSON.parse(candidate),fullState,'complete state must reach model intact beyond old 16K limit');
+    assert.ok(!fullPrompt.includes('<状态栏原文>'));
     const beforeMalformed = calls.length;
     for (const status of ['c|varId:phoebe', { reply: 7 }, { during: 'x' }, { reply: 'x'.repeat(16_385) }])
       assert.equal((await send('plan', statusPlan(status), risu)).status, 400);
@@ -709,7 +722,10 @@ test('standalone service plans once, returns a binary image once and keeps histo
     assert.deepEqual(await (await send('risu/preferences', undefined, risu)).json(), preferences);
     const drawCard = (id, drawId) => send('images', { input: { scene: 'moonlit courtyard' },
       history: { id: drawId, markerKey: JSON.stringify([`risu:${id}`, 'chat', drawId]), title: '庭院' } }, risu);
-    const oilDraw = await drawCard('card-1', 'oil-draw');
+    const beforeOil = calls.length;
+    const [oilDraw, sameOil] = await Promise.all([drawCard('card-1', 'oil-draw'), drawCard('card-1', 'oil-draw')]);
+    assert.equal(sameOil.status, 200);
+    assert.equal(calls.length, beforeOil + 1);
     assert.equal(oilDraw.status, 200);
     assert.equal((await unpack(await oilDraw.blob())).value.copyPrompt, 'moonlit courtyard');
     assert.equal(calls.at(-1).body.input, 'thick oil paint, moonlit courtyard');
@@ -744,6 +760,28 @@ test('standalone service plans once, returns a binary image once and keeps histo
     assert.equal(repeated.value.history.id, 'positioned');
     assert.equal(repeated.blobs.length, 1);
     assert.equal(calls.length, drawn, 'a repeated history id never draws again');
+    // A connection that drops after the request reached the provider says where it broke, and each failed picture leaves one log line.
+    plansTwo = true;
+    secondPrompt = 'dropped connection';
+    const cut = await unpack(await (await send('plan', {
+      original, excludedTags: [], draw: { scope: 'scope', chatId: 'chat', historyId: 'cut-floor', delay: 0 },
+    })).blob());
+    assert.equal(cut.blobs.length, 1);
+    assert.match(cut.value.pictures[1].error, /^未能确认 NovelAI 是否接收了生图请求，服务未重复提交。请检查服务端网络或代理。〔等待响应时连接出错（[A-Z_]+），已等 \d+ 秒〕$/);
+    const dropped = await send('images', { input: { scene: 'dropped connection' },
+      history: { id: 'dropped-draw', markerKey: JSON.stringify(['scope', 'dropped', 'floor']), title: '断线' } });
+    assert.equal(dropped.status, 502);
+    assert.match((await dropped.json()).error, /〔等待响应时连接出错（[A-Z_]+），已等 \d+ 秒〕$/);
+    let logged;
+    for (let poll = 0; poll < 40 && !logged; poll++) {
+      logged = serviceLog.split('\n').filter(line => line.includes('画匣配图失败 ['));
+      if (logged.length < 4) await wait(50);
+    }
+    // The two "broken result" pictures above were refused with 429.
+    assert.equal(logged.length, 4, serviceLog);
+    for (const line of logged.slice(0, 2)) assert.match(line, /^画匣配图失败 \[[0-9a-f-]{36}\] 当前请求过多，请稍后手动重试。$/);
+    assert.match(logged[2], /^画匣配图失败 \[[0-9a-f-]{36}\] 未能确认 NovelAI 是否接收了生图请求，服务未重复提交。请检查服务端网络或代理。〔等待响应时连接出错（[A-Z_]+），已等 \d+ 秒〕$/);
+    assert.match(logged[3], /^画匣配图失败 \[dropped-draw\] 未能确认 NovelAI/);
   } finally {
     await stop();
     await new Promise(resolve => upstream.close(resolve));
@@ -764,14 +802,14 @@ test('DeepSeek thinking control is explicit and limited to the official service 
   const signal = new AbortController().signal;
   const messages = [{ role: 'user', content: 'Return an empty JSON array.' }];
   for (const settings of [
-    legacy, { ...defaults, thinkingMode: 'off' }, { ...defaults, thinkingMode: 'low' },
+    legacy, { ...defaults, thinkingMode: 'off' }, { ...defaults, thinkingMode: 'low' }, { ...defaults, thinkingMode: 'high' },
     { ...defaults, thinkingMode: 'off', url: 'https://api.deepseek.com.example.test' },
   ]) {
     assert.equal(await requestServiceModel(settings, messages, signal), '[]');
   }
   assert.ok(requests.every(request => request.stream === false));
   assert.deepEqual(requests.map(request => [request.thinking, request.reasoning_effort]), [
-    [undefined, undefined], [{ type: 'disabled' }, undefined], [{ type: 'enabled' }, 'low'], [undefined, undefined],
+    [undefined, undefined], [{ type: 'disabled' }, undefined], [{ type: 'enabled' }, 'low'], [{ type: 'enabled' }, 'high'], [undefined, undefined],
   ]);
 });
 
@@ -839,12 +877,12 @@ test('GLM thinking maps to reasoning_effort and legacy JSON settings use ToolCal
   const base = { ...defaultModelSettings(), mode: 'custom', url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash', transport: 'nonstream' };
   const signal = new AbortController().signal;
   const messages = [{ role: 'user', content: 'Return an empty images object.' }];
-  for (const settings of [base, { ...base, thinkingMode: 'low' }, { ...base, thinkingMode: 'off' }]) {
+  for (const settings of [base, { ...base, thinkingMode: 'low' }, { ...base, thinkingMode: 'off' }, { ...base, thinkingMode: 'high' }]) {
     assert.equal(await requestServiceModel(settings, messages, signal), '[]');
   }
   // GLM-5.3-Flash always thinks and rejects { type: 'disabled' }, so "off" and "low" both use the lightest effort and "default" leaves it unset.
   assert.deepEqual(requests.map(request => [request.thinking, request.reasoning_effort]), [
-    [undefined, undefined], [undefined, 'low'], [undefined, 'low'],
+    [undefined, undefined], [undefined, 'low'], [undefined, 'low'], [undefined, 'high'],
   ]);
   requests.length = 0;
   await requestServiceModel({ ...base, jsonOutput: true }, messages, signal);
@@ -853,6 +891,96 @@ test('GLM thinking maps to reasoning_effort and legacy JSON settings use ToolCal
   assert.match(JSON.stringify(requests[0].tools), /Return an empty images object/);
   await requestServiceModel({ ...base, jsonOutput: true, url: 'https://compatible.example.test' }, messages, signal);
   assert.equal(requests[1].response_format, undefined);
+});
+
+test('a plan cut off at an output limit keeps the rows written whole, and a cap of 0 is the endpoint\'s own most', async t => {
+  const plan = createImageInsertionPlan('信使走上石桥。\n\n薄雾浮在河面。\n\n远处有人撑伞。');
+  const rows = [
+    { at: plan.points[0].id, summary: '石桥', prompt: 'a stone bridge in the fog' },
+    { at: plan.points[1].id, summary: '薄雾', prompt: 'mist over the river' },
+    { at: plan.points[2].id, summary: '撑伞人', prompt: 'a figure with an umbrella far away' },
+  ];
+  const whole = JSON.stringify(rows);
+  const settings = { ...defaultModelSettings(), mode: 'custom', url: 'https://open.bigmodel.cn/api/coding/paas/v4', model: 'glm-5.3-flash',
+    transport: 'nonstream', thinkingMode: 'high', maxTokens: 0 };
+  assert.equal(validateAllModelSettings(settings).api.maxTokens, 0);
+  assert.throws(() => validateAllModelSettings({ ...settings, maxTokens: -1 }));
+  const requests = [];
+  let answer = whole.slice(0, whole.length - 40);
+  let finish = 'length';
+  // Gemini names the limit on the candidate and answers in events; otherwise the limit is on the choice.
+  let events = false;
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    requests.push(JSON.parse(body));
+    const call = { name: 'emit_witch_paintbox_plan' };
+    const plan = { plan_json: answer };
+    if (!events) return Response.json({ choices: [{ finish_reason: finish, message: { tool_calls: [{ type: 'function',
+      function: { ...call, arguments: JSON.stringify(plan) } }] } }] });
+    const event = value => `data: ${JSON.stringify(value)}\n\n`;
+    return new Response(event({ candidates: [{ content: { parts: [{ functionCall: { ...call, args: plan } }] }, finishReason: 'MAX_TOKENS' }] })
+      + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const signal = new AbortController().signal;
+  const messages = [{ role: 'user', content: 'Place illustrations.' }];
+  const finishes = [];
+  const kept = applyImageInsertions(plan, await requestServiceModel(settings, messages, signal, fetch, { onFinish: reason => finishes.push(reason) }));
+  assert.deepEqual(finishes, ['length']);
+  assert.equal(requests[0].max_tokens, 131072, 'a cap of 0 sends the most the endpoint takes, not one of our own');
+  assert.deepEqual(kept.added.map(marker => marker.summary), ['石桥', '薄雾']);
+  assert.match(kept.warnings[0], /^AI 的配图 JSON 没有写完（输出被截断），只用了写完整的前 2 项。$/);
+  // The same cut inside an object wrapper.
+  answer = `{"images":${whole.slice(0, whole.length - 1)}`;
+  const wrapped = applyImageInsertions(plan, await requestServiceModel(settings, messages, signal, fetch, { onFinish: reason => finishes.push(reason) }));
+  assert.deepEqual(wrapped.added.map(marker => marker.summary), ['石桥', '薄雾', '撑伞人']);
+  answer = JSON.stringify(rows.slice(0, 1));
+  events = true;
+  await requestServiceModel({ ...settings, transport: 'compatible' }, messages, signal, undefined, { onFinish: reason => finishes.push(reason) });
+  assert.deepEqual(finishes, ['length', 'length', 'length']);
+  // An array that closes is not a cut: its fault is in what the model wrote, and the answer stays refused.
+  for (const closed of [`${JSON.stringify([rows[0]]).slice(0, -2)},]`, '[{"at":"P00']) {
+    assert.throws(() => applyImageInsertions(plan, closed), /未返回有效的配图 JSON/);
+  }
+  events = false;
+  await requestServiceModel({ ...settings, maxTokens: 65536 }, messages, signal);
+  assert.equal(requests.at(-1).max_tokens, 65536);
+  await requestServiceModel({ ...settings, url: 'https://compatible.example.test' }, messages, signal);
+  assert.equal(requests.at(-1).max_tokens, undefined, 'an endpoint that has not said its most keeps its own default');
+});
+
+test('the service names in one log line why a plan failed, and when it kept a cut plan', async t => {
+  const model = validateAllModelSettings(defaultModelSettings());
+  model.api = { ...model.api, mode: 'custom', url: 'https://open.bigmodel.cn/api/coding/paas/v4', model: 'glm-5.3-flash',
+    key: 'fixture-model-key', transport: 'nonstream', maxTokens: 0 };
+  const preset = defaultModelSettings('novelai');
+  preset.head = [{ id: 'fixture', name: 'fixture', role: 'system', enabled: true, content: 'Choose a marked location.' }];
+  preset.promptOrder = ['prompt:fixture', 'layer:worldbook', 'input', 'layer:anchors'];
+  model.presets.novelai = modelPresetSettings(preset);
+  const snapshot = { image: defaultAllImageSettings(), model, preferences: defaultSettings(), anchors: [], sharedOutfits: [], worldbooks: [] };
+  let answer = '[{"at":"P001","summary":"庭院","prompt":"moonlit courtyard"},{"at":"P002","summary":"水面","prompt":"moonlit water"';
+  let finish = 'length';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ finish_reason: finish, message: { tool_calls: [{ type: 'function',
+    function: { name: 'emit_witch_paintbox_plan', arguments: JSON.stringify({ plan_json: answer }) } }] } }] }));
+  const warned = t.mock.method(console, 'warn', () => {});
+  const unregister = registerBuiltinLayers();
+  try {
+    const jobs = createImageJobs({ config: { snapshot: () => snapshot }, library: {}, defaultModel: { url: '', key: '', name: '' } });
+    const original = '角色走进庭院。\n\n月光照在水面上。';
+    const { value } = await unpack(await jobs.plan({ original, excludedTags: [] }, new AbortController().signal));
+    assert.deepEqual(value.added.map(marker => marker.summary), ['庭院']);
+    assert.deepEqual(warned.mock.calls.map(call => call.arguments[0]), ['画匣规划被截断 〔输出被截断〕 保留 1 张']);
+    // Cut before any row is whole, and then an answer that is no plan at all: each is refused and named.
+    for ([answer, finish] of [['[{"at":"P00', 'length'], ['not a plan', 'stop']]) {
+      await assert.rejects(jobs.plan({ original, excludedTags: [] }, new AbortController().signal), /AI 未返回有效的配图 JSON/);
+    }
+    assert.deepEqual(warned.mock.calls.slice(1).map(call => call.arguments[0]), [
+      '画匣规划失败 〔输出被截断〕 回答 11 字 AI 未返回有效的配图 JSON，原文未修改。',
+      '画匣规划失败 〔stop〕 回答 10 字 AI 未返回有效的配图 JSON，原文未修改。',
+    ]);
+    // The model interface itself refusing (a cleared key answers 401) is named as well, instead of nothing.
+    t.mock.method(globalThis, 'fetch', async () => new Response('{"error":"令牌已过期或验证不正确"}', { status: 401 }));
+    await assert.rejects(jobs.plan({ original, excludedTags: [] }, new AbortController().signal), /模型接口请求失败（HTTP 401）/);
+    assert.match(String(warned.mock.calls.at(-1).arguments[0]), /^画匣规划失败 〔模型接口〕 等了 \d+ 秒 模型接口请求失败（HTTP 401）。$/);
+  } finally { unregister(); }
 });
 
 test('all transports prefer tool arguments, preserve text fallback and keep tools on gateway retry', async t => {
@@ -915,4 +1043,27 @@ test('NovelAI retries a failed TLS handshake with the same payload and never rep
   failures = [ambiguous];
   await assert.rejects(fetchNovelAI('https://image.example.invalid', options), error => error === ambiguous);
   assert.equal(times.length, 4);
+  // A link that never connects gives up with the code of its last attempt.
+  failures = [preTls, preTls, preTls];
+  await assert.rejects(fetchNovelAI('https://image.example.invalid', options), {
+    fault: 'network', message: '连接 NovelAI 失败，已重试两次。请检查服务端到 NovelAI 的网络或代理。〔ECONNRESET〕',
+  });
+});
+
+test('A connection that fails after the request reached NovelAI says which step broke and how long it waited', async () => {
+  const settings = defaultAllImageSettings().profiles.novelai;
+  settings.connection.key = 'fixture-key';
+  const prompt = { positive: 'moonlit courtyard', negative: '', characters: [] };
+  const vibes = { state: { items: [], normalize: false } };
+  const broke = (step, code) => error => error.fault === 'network' && new RegExp(
+    `^未能确认 NovelAI 是否接收了生图请求，服务未重复提交。请检查服务端网络或代理。〔${step}连接出错（${code}），已等 \\d+ 秒〕$`).test(error.message);
+  const reset = new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+  await assert.rejects(drawNovelAI(settings, prompt, new AbortController().signal, undefined, vibes, async () => { throw reset; }),
+    broke('等待响应时', 'ECONNRESET'));
+  const cut = new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+    controller.error(new TypeError('terminated'));
+  } }), { headers: { 'Content-Type': 'application/zip' } });
+  await assert.rejects(drawNovelAI(settings, prompt, new AbortController().signal, undefined, vibes, async () => cut),
+    broke('读取图片数据时', 'TypeError'));
 });

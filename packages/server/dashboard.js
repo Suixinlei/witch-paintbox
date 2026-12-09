@@ -194,7 +194,7 @@ function renderOverview(risuError = '') {
     : preferences.autoGenerateImages ? '新配图标记自动出图，不自动写 Tag' : '已关闭';
   const risu = risuError ? undefined : risuOverview;
   const risuAutomatic = risu?.preferences.enabled
-    ? `已开启 · 每楼最多 ${risu.preferences.maxIllustrations} 张${risu.preferences.dynamicSize ? ' · 动态画幅' : ''}` : '已关闭';
+    ? `自动规划 · ${risu.preferences.autoDraw ? '自动画图' : '手动画图'} · 每楼最多 ${risu.preferences.maxIllustrations} 张${risu.preferences.dynamicSize ? ' · 动态画幅' : ''}` : '已关闭';
   const risuCards = risu?.cards.length
     ? `${risu.cards.length} 张 · ${risu.cards.map(card => `${card.name}（${card.people} 人 · ${card.backgrounds} 处场景）`).join('、')}`
     : '还没有角色卡';
@@ -276,13 +276,13 @@ async function loadRisu() {
 prefsForm.addEventListener('submit', async event => {
   event.preventDefault();
   const fields = prefsForm.querySelector('fieldset');
-  const { enabled, maxIllustrations, dynamicSize, maxInputChars, statusPortraits } = prefsForm.elements;
+  const { enabled, autoDraw, maxIllustrations, dynamicSize, maxInputChars, statusPortraits } = prefsForm.elements;
   const revision = risuState.revision;
   fields.disabled = true;
   status('risu-status', '正在保存…');
   try {
     const saved = await json('admin/risu/preferences', { revision, preferences: {
-      enabled: enabled.checked, maxIllustrations: maxIllustrations.valueAsNumber,
+      enabled: enabled.checked, autoDraw: autoDraw.checked, maxIllustrations: maxIllustrations.valueAsNumber,
       dynamicSize: dynamicSize.checked, maxInputChars: maxInputChars.valueAsNumber,
       statusPortraits: statusPortraits.checked,
     } });

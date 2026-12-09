@@ -9,7 +9,7 @@ import { validateImageSettings } from '@witch-paintbox/plugin-sifang/runtime/ima
 import { drawNovelAI, prepareNovelAIPrompt } from '@witch-paintbox/plugin-sifang/runtime/novelai-draw.js';
 import { encodeVibe } from '@witch-paintbox/plugin-sifang/runtime/vibe-transfer.js';
 import { createImageQueue } from '@witch-paintbox/plugin-sifang/runtime/image-queue.js';
-import { createImageInsertionPlan, createSelectedImageInsertionPlan, selectImageInsertionPoints, applyImageInsertions } from '@witch-paintbox/plugin-sifang/runtime/image-insertion.js';
+import { createImageInsertionPlan, createSelectedImageInsertionPlan, selectImageInsertionPoints, applyImageInsertions, TRUNCATED_PLAN_NOTE } from '@witch-paintbox/plugin-sifang/runtime/image-insertion.js';
 import { imagePlanningInput } from '@witch-paintbox/plugin-sifang/runtime/image-planning.js';
 import { validCharacterPosition } from '@witch-paintbox/plugin-sifang/runtime/character-position.js';
 import { normalizeIllustrationItems } from '@witch-paintbox/plugin-sifang/runtime/illustration-selection.js';
@@ -43,11 +43,12 @@ export function createImageJobs({ config, library, defaultModel }) {
   }
 
   async function plan(data, signal, cardLibrary, requirePictures = false) {
-    const { original, excludedTags, items, draw, maxImages, status } = data;
+    const { original, excludedTags, items, draw, maxImages, status, mvu } = data;
     if (!text(original, MAX_ORIGINAL_LENGTH) || !Array.isArray(excludedTags) || excludedTags.length > 24
       || !excludedTags.every(tag => text(tag, 40))
       || items !== undefined && (!Array.isArray(items) || items.length > MAX_IMAGE_MARKERS)
       || maxImages !== undefined && (items !== undefined || !bounds(maxImages, 1, 6))
+      || mvu !== undefined && (!cardLibrary || status !== undefined || !object(mvu) || !object(mvu.state) || typeof mvu.settled !== "boolean")
       || status !== undefined && (!object(status) || Object.keys(status).some(key => !['reply', 'before'].includes(key))
         || ['reply', 'before'].some(part => status[part] !== undefined && !text(status[part], MAX_STATUS_LENGTH)))) invalid();
     if (draw !== undefined && (!object(draw) || !text(draw.scope, 2048) || !text(draw.chatId, 2048)
@@ -71,7 +72,7 @@ export function createImageJobs({ config, library, defaultModel }) {
     // The status blocks a card attaches to its replies ride with the story in the last message,
     // so what changes from reply to reply still ends the request.
     const input = imagePlanningInput(selected, validatedItems, snapshot.image.profiles.novelai.parameters.model !== 'nai-diffusion-3')
-      + statusSection(status);
+      + (mvu ? '\n\n〔目标楼 MVU 完整状态 · '+(mvu.settled?'本楼已结算':'本楼未结算，沿用最近有效状态')+'〕\n'+JSON.stringify(mvu.state)+'\n以上 JSON 仅供画面规划参考。在场名单和穿戴用于辨认人物，名册、物品与约定中的其他人物不自动出镜。' : statusSection(status));
     // The number is a ceiling, not a target. The routine count is the preset's own 生图数量要求, which stays
     // in play for manual requests too; manual only adds "at least one".
     const countInstruction = requirePictures
@@ -90,15 +91,35 @@ export function createImageJobs({ config, library, defaultModel }) {
     });
     planning++;
     let answer;
+    let finish;
+    const asked = Date.now();
     try {
-      answer = await requestServiceModel(upstream, messages, signal, fetchLocalModel, { onUsage: ({ prompt, hit }) => {
-        if (hit === undefined) return;
-        planUsage.push({ hit, miss: Math.max(0, prompt - hit) });
-        if (planUsage.length > PLANS_COUNTED) planUsage.shift();
-      } });
+      answer = await requestServiceModel(upstream, messages, signal, fetchLocalModel, {
+        onFinish: reason => { finish = reason; },
+        onUsage: ({ prompt, hit }) => {
+          if (hit === undefined) return;
+          planUsage.push({ hit, miss: Math.max(0, prompt - hit) });
+          if (planUsage.length > PLANS_COUNTED) planUsage.shift();
+        } });
+    }
+    catch (error) {
+      // Nothing came back (the model interface refused, timed out, or the page went away): one line for that too.
+      // A plan that died this way stayed silent on 2026-12-07, for twenty minutes.
+      console.warn(`画匣规划失败 〔模型接口〕 等了 ${Math.round((Date.now() - asked) / 1000)} 秒 ${error?.message ?? error}`);
+      throw error;
     }
     finally { planning--; }
-    const result = applyImageInsertions(selected, answer, validatedItems, maxImages);
+    let result;
+    // How the model's answer ended, for the log: never what it says.
+    const ended = () => finish === 'length' ? '输出被截断' : finish ?? '没有结束标记';
+    try { result = applyImageInsertions(selected, answer, validatedItems, maxImages); }
+    catch (error) {
+      // One line per failed plan.
+      console.warn(`画匣规划失败 〔${ended()}〕 回答 ${answer.length} 字 ${error?.message ?? error}`);
+      throw error;
+    }
+    if (result.warnings.some(warning => warning.startsWith(TRUNCATED_PLAN_NOTE)))
+      console.warn(`画匣规划被截断 〔${ended()}〕 保留 ${result.added.length} 张`);
     if (!result.added.length && requirePictures) throw new RequestError('配图模型没有返回可用的插图计划，已保留原有图片。', 422);
     if (!result.added.length && maxImages === undefined) throw new RequestError('AI 未返回配图数据，原文未变。');
     if (!draw) return packet(result);
@@ -143,7 +164,7 @@ export function createImageJobs({ config, library, defaultModel }) {
     return packet({ ...plan, pictures }, blobs);
   }
 
-  async function generate(data, snapshot, signal) {
+  async function generate(data, snapshot, signal, beforeProvider) {
     if (!object(data) || !object(data.input)) invalid();
     const { input } = data;
     const draft = data.history === undefined ? undefined : historyDraft(data.history);
@@ -182,9 +203,20 @@ export function createImageJobs({ config, library, defaultModel }) {
       ? prompt.positive === artistPositive ? '' : prompt.positive.slice(artistPositive.length + 2)
       : prompt.positive;
     const copyPrompt = [basePositive, ...prompt.characters.map(character => character.positive)].filter(Boolean).join(',\n');
-    const { blob, ...drawn } = await drawNovelAI(settings, prompt, signal, undefined, {
-      state: snapshot.vibes, encode: (connection, image, model, amount, job) => library.cachedEncoding(connection, image, model, amount, job, encodeVibe),
-    }, fetchNovelAI);
+    const drawProvider = async () => {
+      try {
+        return await drawNovelAI(settings, prompt, signal, undefined, {
+          state: snapshot.vibes, encode: (connection, image, model, amount, job) => library.cachedEncoding(connection, image, model, amount, job, encodeVibe),
+        }, fetchNovelAI);
+      } catch (error) {
+        // One line per failed picture. The history id ties it to the plugin's job; only the service's own words or an error code are printed.
+        if (error?.fault) console.warn(`画匣配图失败 [${draft?.id ?? '-'}] ${error.message}`);
+        else console.error('画匣配图失败', error?.code || error?.name || 'Error');
+        throw error;
+      }
+    };
+    beforeProvider?.();
+    const { blob, ...drawn } = await drawProvider();
     const result = { ...drawn, copyPrompt };
     signal.throwIfAborted();
     if (!draft) return { result, blob };
@@ -214,13 +246,13 @@ export function createImageJobs({ config, library, defaultModel }) {
     return active + queued >= MAX_PENDING_IMAGES;
   };
 
-  function scheduleDraw(data, snapshot, signal, batchTiming) {
+  function scheduleDraw(data, snapshot, signal, batchTiming, beforeProvider) {
     return draws.enqueue(async () => {
       const delay = Math.max(nextDrawAt, batchTiming?.readyAt ?? 0) - performance.now();
       if (delay > 0) await wait(Math.ceil(delay), undefined, { signal });
       signal.throwIfAborted();
       // A caller's disconnect does not free a slot after the provider request starts.
-      try { return await generate(data, snapshot, AbortSignal.timeout(DRAW_TIMEOUT_MS)); }
+      try { return await generate(data, snapshot, AbortSignal.timeout(DRAW_TIMEOUT_MS), beforeProvider); }
       finally {
         const finishedAt = performance.now();
         nextDrawAt = finishedAt + DRAW_INTERVAL_MS;
@@ -229,27 +261,32 @@ export function createImageJobs({ config, library, defaultModel }) {
     }, signal);
   }
 
-  async function queueDraw(data, snapshot, signal) {
+  async function queueDraw(data, snapshot, signal, beforeProvider) {
     const id = data.history?.id;
-    // The same history id answers with the picture already made for it instead of drawing again.
-    if (id) {
-      const started = drawing.get(id);
-      if (started) return started;
-      const stored = await storedDraw(id);
-      if (stored) return stored;
+    if (id && drawing.has(id)) {
+      beforeProvider?.(); // The shared request may already have reached the provider.
+      return drawing.get(id);
     }
-    if (imageQueueFull()) throw queueFullError();
-    const task = scheduleDraw(data, snapshot, signal);
+    // Register before the first history lookup yields to another submission.
+    const task = (async () => {
+      if (id) {
+        const stored = await storedDraw(id);
+        if (stored) return stored;
+      }
+      if (imageQueueFull()) throw queueFullError();
+      return scheduleDraw(data, snapshot, signal, undefined, beforeProvider);
+    })();
     if (id) {
       drawing.set(id, task);
-      task.catch(() => {}).finally(() => { if (drawing.get(id) === task) drawing.delete(id); });
+      try { return await task; }
+      finally { drawing.delete(id); }
     }
     return task;
   }
 
   return {
     plan,
-    draw: (data, signal, cardLibrary) => queueDraw(data, { ...configured(), ...cardLibrary }, signal),
+    draw: (data, signal, cardLibrary, beforeProvider) => queueDraw(data, { ...configured(), ...cardLibrary }, signal, beforeProvider),
     queueState: draws.state,
     status: () => ({ planning, planCache: planCache(), draw: draws.state() }),
   };

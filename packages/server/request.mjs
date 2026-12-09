@@ -24,7 +24,8 @@ export async function fetchNovelAI(url, options) {
       options.signal.throwIfAborted();
       if (!failedBeforeSubmission(error)) throw error;
       if (attempt === 3) {
-        throw new ImageResponseError('连接 NovelAI 失败，已重试两次。请检查服务端到 NovelAI 的网络或代理。', 'network');
+        // The code comes from the pre-connect list above, so the saved job and the service log name the cause.
+        throw new ImageResponseError(`连接 NovelAI 失败，已重试两次。请检查服务端到 NovelAI 的网络或代理。〔${error.cause?.code}〕`, 'network');
       }
       await wait(DRAW_INTERVAL_MS, undefined, { signal: options.signal });
     }

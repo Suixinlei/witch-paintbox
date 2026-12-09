@@ -7,7 +7,7 @@ import { openLibrary } from './library.mjs';
 import { openServiceConfig, CONFIG_LIMIT } from './config.mjs';
 import { registerBuiltinLayers } from '@witch-paintbox/plugin-sifang/runtime/builtin-layers.js';
 import { modelSettingsForProvider } from '@witch-paintbox/plugin-sifang/runtime/model-settings.js';
-import { packet, PACKET_TYPE, SERVICE_VERSION } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
+import { packet, unpack, PACKET_TYPE, SERVICE_VERSION } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
 import { setServiceRasterDecoder } from '@witch-paintbox/plugin-sifang/runtime/raster-image.js';
 import { fetchServiceModelList } from '@witch-paintbox/plugin-sifang/runtime/model-api.js';
 import { MAX_IMAGE_BYTES } from '@witch-paintbox/plugin-sifang/runtime/image-bytes.js';
@@ -15,6 +15,7 @@ import { withFault } from '@witch-paintbox/plugin-sifang/runtime/pet-events.js';
 import { historyScope } from '@witch-paintbox/plugin-sifang/runtime/image-history-data.js';
 import { prepareImagePrompt } from '@witch-paintbox/plugin-sifang/runtime/image-prompt.js';
 import { defaultSettings } from '@witch-paintbox/plugin-sifang/runtime/settings.js';
+import { openDrawInbox } from './draw-inbox.mjs';
 import { createImageJobs } from './jobs.mjs';
 import { openRisuConfig, createPortraitThumbnails, portraitLink, portraitPaths, risuCardId, risuLibrary } from './risu.mjs';
 import { bounds, historyDraft, invalid, object, readBody, readJson, readPacket, RequestError, sendJson, sendPacket, text } from './request.mjs';
@@ -29,7 +30,7 @@ const risuToken = env.PAINTBOX_RISU_TOKEN;
 if (risuToken && (!/^[\x21-\x7e]{24,512}$/.test(risuToken) || risuToken === token)) throw new Error('Risu 须使用独立的访问令牌。');
 const risuTokenHash = risuToken ? hash(`Bearer ${risuToken}`) : null;
 const risuScope = scope => typeof scope === 'string' && scope.startsWith('risu:');
-const risuRoutes = new Set(['GET /v1/health', 'GET /v1/risu/preferences', 'POST /v1/plan', 'POST /v1/images', 'POST /v1/history/image', 'POST /v1/risu/portraits']);
+const risuRoutes = new Set(['GET /v1/health', 'GET /v1/risu/preferences', 'POST /v1/plan', 'POST /v1/images', 'POST /v1/risu/draws', 'POST /v1/risu/completed', 'POST /v1/history/image', 'POST /v1/risu/portraits']);
 const host = env.PAINTBOX_HOST || '127.0.0.1';
 const port = Number(env.PAINTBOX_PORT || 4783);
 if (!bounds(port, 0, 65535)) throw new Error('服务端口无效。');
@@ -104,10 +105,23 @@ setServiceRasterDecoder(async blob => {
   }
 });
 
+const inbox = openDrawInbox(directory, (data, beforeProvider) => {
+  const scope = historyScope(data.history.markerKey);
+  if (!risu.snapshot().preferences.dynamicSize) delete data.input.size;
+  return jobs.draw(data, new AbortController().signal, risuLibrary(risu.card(scope.slice(5))), beforeProvider);
+}, async id => {
+  const { value } = await unpack(await library.image(id, risuScope));
+  return value.entries.length > 0;
+});
+function drawQueue() {
+  const queue = jobs.queueState();
+  return { ...queue, queued: queue.queued + inbox.waiting() };
+}
+
 async function route(req, res, signal, isRisu) {
   const path = req.url;
   if (req.method === 'GET' && path === '/v1/admin/status') {
-    return sendJson(res, { configured: Boolean(config.snapshot()), ...jobs.status() });
+    return sendJson(res, { configured: Boolean(config.snapshot()), ...jobs.status(), draw: drawQueue() });
   }
   if (req.method === 'GET' && path === '/v1/admin/summary') {
     const current = config.snapshot();
@@ -116,7 +130,7 @@ async function route(req, res, signal, isRisu) {
     const { autoProcessReplies, autoGenerateImages, imageRetentionDays } = current?.preferences ?? defaultSettings();
     return sendJson(res, {
       address: `http://${host}:${server.address().port}`, directory, revision: config.revision(),
-      queue: jobs.queueState(), history: library.count(),
+      queue: drawQueue(), history: library.count(),
       image: image ? { provider: 'NAI', configured: Boolean(image.connection.key),
         model: image.parameters.model, artists: image.artists.length } : null,
       model: model ? { name: model.mode === 'custom' ? model.model : env.PAINTBOX_MODEL_NAME || '',
@@ -234,6 +248,18 @@ async function route(req, res, signal, isRisu) {
     const data = await readJson(req);
     if (!text(data.url, 8192) || !text(data.key, 16384)) invalid();
     return sendJson(res, await fetchServiceModelList(data, signal));
+  }
+  if (path === '/v1/risu/draws') {
+    const { input, history } = await readJson(req);
+    const draft = historyDraft(history);
+    const scope = historyScope(draft.markerKey);
+    if (!risuScope(scope) || !risuCardId(scope.slice(5)) || !object(input) || !text(input.scene, 1048576)) invalid();
+    return sendJson(res, inbox.enqueue({ input: { scene: input.scene, size: input.size }, history: draft }));
+  }
+  if (path === '/v1/risu/completed') {
+    const { ids } = await readJson(req);
+    if (!Array.isArray(ids) || ids.length > 8192 || !ids.every(id => text(id, 128))) invalid();
+    return sendJson(res, { results: inbox.completed(ids) });
   }
   if (path === '/v1/images') {
     const data = await readJson(req);
