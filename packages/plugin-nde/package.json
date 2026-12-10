@@ -1,0 +1,22 @@
+{
+  "name": "@witch-paintbox/plugin-nde",
+  "version": "5.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "deploy": "pnpm build && pnpm test && node --experimental-strip-types scripts/deploy.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "happy-dom": "20.14.6",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.5",
+    "vitest": "4.1.12"
+  }
+}
