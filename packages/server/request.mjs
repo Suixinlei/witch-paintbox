@@ -15,12 +15,20 @@ function failedBeforeSubmission(error) {
     || (cause?.code === 'ECONNRESET' && cause.message?.includes('before secure TLS connection was established'));
 }
 
+// In a container the service's own loopback is not the host's; PAINTBOX_LOOPBACK_HOST names the host to reach instead.
+export function outboundTarget(url) {
+  const target = new URL(url);
+  const loopbackHost = process.env.PAINTBOX_LOOPBACK_HOST;
+  if (loopbackHost && ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) target.hostname = loopbackHost;
+  return target;
+}
+
 export async function fetchNovelAI(url, options, onAttempt) {
   for (let attempt = 1; ; attempt++) {
     options.signal.throwIfAborted();
     try {
       onAttempt?.(attempt);
-      return await fetch(url, options);
+      return await fetch(outboundTarget(url), options);
     } catch (error) {
       options.signal.throwIfAborted();
       if (!failedBeforeSubmission(error)) throw error;
@@ -47,7 +55,7 @@ export const invalid = () => { throw new RequestError('独立服务请求数据�
 
 // Loopback inference can take longer than fetch's default response-header timeout.
 export function fetchLocalModel(url, { method, headers, body, signal }) {
-  const target = new URL(url);
+  const target = outboundTarget(url);
   const request = target.protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
     const req = request(target, { method, headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, signal }, res => {

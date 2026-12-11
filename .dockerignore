@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+.git
+.local
+docs
+**/docs
+scripts
+packages/*/tests
+packages/plugin-risu/src
+packages/plugin-risu/dist
+packages/plugin-sifang/release
+packages/plugin-sifang/scripts
+*.md

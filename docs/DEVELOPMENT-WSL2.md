@@ -67,14 +67,15 @@ Risu 只读解码器默认定位相邻的 `/mnt/d/Projects/risu`；需要其他�
 
 ## 本机服务的运行方式
 
-本机服务运行在 WSL2 的 systemd 用户服务 `witch-paintbox.service` 里，用 `/mnt/d/Projects/.agents/skills/witch-paintbox-operations/scripts/update-server.mjs -Apply` 部署，验收和回滚以[运维技能](../../.agents/skills/witch-paintbox-operations/SKILL.md)为准。运维 skill 和其余卡、画匣的 skill、规则都放在上一级的 `D:\Projects`，见 [`../AGENTS.md`](../AGENTS.md)。
+本机服务是 Docker Desktop 容器（2026-12-11 起，compose 项目 `witch-paintbox`），用 `/mnt/d/Projects/.agents/skills/witch-paintbox-operations/scripts/update-server.mjs -Apply` 部署：WSL2 里装依赖、构建、跑服务测试，再 `docker.exe compose build` 出镜像、候选容器预检、队列空闲时切换。验收和回滚以[运维技能](../../.agents/skills/witch-paintbox-operations/SKILL.md)为准。运维 skill 和其余卡、画匣的 skill、规则都放在上一级的 `D:\Projects`，见 [`../AGENTS.md`](../AGENTS.md)。
 
-- 发布目录在 `~/.local/share/witch-paintbox/releases/`，每个版本带独立的 Linux 生产依赖，不使用开发目录的 node_modules；`~/.local/share/witch-paintbox/current` 指向在用的版本。
-- 环境文件是 `~/.config/witch-paintbox/service.env`，每次部署从 `%LOCALAPPDATA%/WitchPaintbox/service.env` 重新生成：令牌原样沿用，盘符路径换算成 `/mnt`。数据目录仍是 `D:\WitchPaintbox\data`，在 WSL 里是 `/mnt/d/WitchPaintbox/data`，没有搬迁。
-- 用户服务随 WSL 实例启动。WSL 实例没有会话时会自动关机，所以 Windows 计划任务 `Witch Paintbox Local Service` 在登录时启动一个不显示窗口的 `wsl.exe` 保活会话，运行 `~/.local/share/witch-paintbox/keepalive.sh`。本机没有免密 sudo，开不了 linger，常驻依赖这个保活。
-- 查看状态用 `systemctl --user status witch-paintbox.service`，日志用 `journalctl --user -u witch-paintbox.service -f`。
+- 镜像定义在仓库 `Dockerfile`（多阶段，基础镜像与 risu-nde 同一锁定的 node:24-alpine；Docker Hub 在这台机器上拉取超时，用本地已有镜像；构建内 npm 依赖走 npmmirror，`NPM_REGISTRY` 构建参数可换），`compose.yaml` 管端口、挂载与网络，手动操作用 `bash scripts/docker.sh …`（build / up -d / ps / logs -f / down）。
+- 环境文件是 `~/.config/witch-paintbox/docker.env`，每次部署从 `%LOCALAPPDATA%/WitchPaintbox/service.env` 重新生成，只含令牌与 ORIGINS；HOST、DATA_DIR、LOOPBACK_HOST 等结构项在 compose.yaml 里。数据目录仍是 `D:\WitchPaintbox\data`，绑定挂载为容器 `/data`，没有搬迁；人设归档 `.local/portraits` 挂为 `/portraits`。
+- 容器加入 sub2api 的 compose 网络 `sub2api_sub2api-network`，配置包里指向 127.0.0.1 的模型地址由 `PAINTBOX_LOOPBACK_HOST=sub2api` 在请求时改写成容器名直连。LM Studio 默认模型（PAINTBOX_MODEL_URL/NAME）不带进容器，规划走自定义预设。
+- Docker Desktop 随 Windows 登录自启，容器 `restart: unless-stopped`，不依赖 WSL 实例和保活会话。旧的 systemd 用户服务 `witch-paintbox.service` 已停用，单元文件与最后一个 release 目录（`~/.local/share/witch-paintbox/`）保留作冷回退；计划任务已导出备份后删除。
+- 查看状态用 `bash scripts/docker.sh ps`，日志用 `bash scripts/docker.sh logs -f server`。
 
-仍然必须调用 Windows 的只有这个计划任务，部署脚本通过 `scripts/service-task.ps1` 桥接。迁移前的任务定义备份在 `%LOCALAPPDATA%/WitchPaintbox/backups/task-before-wsl-*.xml`；原先的 Windows 发布目录已删除，要回退到 Windows 托管，得先用 Windows 版 pnpm 重新建一个。`%LOCALAPPDATA%/WitchPaintbox/service.env` 仍是令牌与设置的来源，每次部署都从它生成 WSL 版环境文件，不要删除。
+仍然必须调用 Windows 的是 Docker Desktop CLI（`docker.exe`，部署脚本经 WSLENV 传 compose 变量）和退役旧计划任务时的一次性桥接（`scripts/service-task.ps1`）。任务定义备份在 `%LOCALAPPDATA%/WitchPaintbox/backups/task-before-docker-*.xml`。`%LOCALAPPDATA%/WitchPaintbox/service.env` 仍是令牌与设置的来源，每次部署都从它生成容器环境文件，不要删除。
 
 Risu 插件安装更新是跨平台 TypeScript 脚本，直接由 WSL Node 执行；不需要 PowerShell，也不因为默认 WSL 而略过其关页确认要求。用法见 [插件更新技能](../packages/plugin-risu/skills/risu-plugin-update/SKILL.md)。
 

@@ -1,0 +1,35 @@
+name: witch-paintbox
+# The planning gateway is a container too: join its network and reach it by name, no host round-trip.
+networks:
+  sub2api:
+    external: true
+    name: sub2api_sub2api-network
+services:
+  server:
+    build: .
+    image: witch-paintbox:${PAINTBOX_IMAGE_TAG:-latest}
+    env_file:
+      # Tokens and origins; update-server.mjs writes it from the Windows service.env.
+      - path: ${PAINTBOX_DOCKER_ENV:-./.local/docker.env}
+        required: true
+    restart: unless-stopped
+    init: true
+    networks: [sub2api]
+    environment:
+      PAINTBOX_HOST: 0.0.0.0
+      PAINTBOX_PORT: 4783
+      PAINTBOX_DATA_DIR: /data
+      # Config-pack model URLs say 127.0.0.1 (the Windows host view); in here they mean the sub2api container.
+      PAINTBOX_LOOPBACK_HOST: sub2api
+      PAINTBOX_PORTRAIT_ARCHIVE: /portraits
+    ports:
+      - "127.0.0.1:4783:4783"
+    volumes:
+      - ${PAINTBOX_DATA_VOLUME:-D:/WitchPaintbox/data}:/data
+      - ./.local/portraits:/portraits
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4783/v1/health',{headers:{Authorization:'Bearer '+process.env.PAINTBOX_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
