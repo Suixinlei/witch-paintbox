@@ -54,13 +54,24 @@ function selectableTags(prompt: string): string[] {
 }
 
 export type AnchorTab = 'round' | 'anchors' | 'shared-outfits';
+/** The pictures a character was drawn in besides outfits. */
+export type BodyShot = 'front' | 'side' | 'genitals';
+export interface AnchorPortraits {
+  outfits: ReadonlyMap<string, Blob>;
+  /** Only the shots that have been drawn. */
+  shots: Partial<Record<BodyShot, Blob>>;
+}
 export interface AnchorRepository {
   load(): Promise<CharacterAnchor[]>;
   save(anchor: CharacterAnchor): Promise<void>;
   remove(id: string): Promise<void>;
   /** The artist preset this library is bound to (a Risu card); absent for the shared library and for cards that follow the global words. */
   artistPresetId?(): string | undefined;
+  /** Archived pictures of a character, newest per outfit and per body shot. */
+  outfitPortraits?(id: string, signal: AbortSignal): Promise<AnchorPortraits>;
 }
+
+const BODY_SHOTS: readonly [BodyShot, string][] = [['front', '裸体正面'], ['side', '裸体侧面'], ['genitals', '下体']];
 
 /** Fired on the editor's container when the preset binding changes outside the editor, so the portrait hint re-renders. */
 export const ARTIST_PRESET_CHANGED = 'witch-paintbox:artist-preset-changed';
@@ -98,6 +109,7 @@ export class AnchorConfig {
   private picker: { tag: string; keep: boolean }[] | null = null;
   private urls: string[] = [];
   private portraitPreview: HTMLDialogElement | null = null;
+  private outfitPreviews: AbortController | null = null;
   private notice = '';
   private failed = false;
   private portraitRequest: AbortController | null = null;
@@ -153,18 +165,20 @@ export class AnchorConfig {
   destroy(): void { this.cancelPortrait(); this.unmount(); }
 
   private releaseUrls(): void {
+    this.outfitPreviews?.abort();
+    this.outfitPreviews = null;
     this.portraitPreview?.close();
     this.portraitPreview?.remove();
     this.portraitPreview = null;
     this.urls.splice(0).forEach(url => URL.revokeObjectURL(url));
   }
 
-  private image(blob: Blob | null, className: string, preview = false): string {
+  private image(blob: Blob | null, className: string, previewLabel?: string): string {
     if (!blob) return `<span class="${className} anchor-no-image" aria-label="尚未设置角色图">✦</span>`;
     const url = URL.createObjectURL(blob);
     this.urls.push(url);
     const image = `<img class="${className}" src="${url}" alt="" loading="lazy">`;
-    return preview ? `<button type="button" class="anchor-preview-button" data-anchor-preview aria-label="展开人设图">${image}</button>` : image;
+    return previewLabel ? `<button type="button" class="anchor-preview-button" data-anchor-preview aria-label="${escape(previewLabel)}">${image}</button>` : image;
   }
 
   private previewPortrait(source: HTMLImageElement): void {
@@ -259,7 +273,7 @@ export class AnchorConfig {
   private sharedDefaultItem(anchor: CharacterAnchor): string {
     const shared = defaultOutfit(anchor, this.sharedOutfits);
     return shared && isSharedOutfitReference(anchor.selectedOutfitId)
-      ? `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-shared-default><span>${escape(shared.name)}</span><small>当前服装 · 通用</small></button></li>` : '';
+      ? `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-shared-default><span>${escape(shared.name)}</span><small>当前服装 · 通用</small></button>${this.outfitPreviewSlot(anchor.selectedOutfitId, shared.name)}</li>` : '';
   }
 
   /** The shared outfits a character can wear by reference; the selection stores `shared:<id>`, not a copy of the tags. */
@@ -293,6 +307,7 @@ export class AnchorConfig {
       <p class="config-status${this.failed ? ' is-error' : ''}" data-anchor-status role="status">${escape(this.notice)}</p>
     </div>`;
     this.syncPortrait();
+    this.watchOutfitPreviews();
   }
 
   private roundView(): string {
@@ -316,16 +331,69 @@ export class AnchorConfig {
   private anchorRecord(anchor: CharacterAnchor): string {
     return `<article class="anchor-record">
         <div class="anchor-character">
-          ${this.image(anchor.portrait, 'anchor-portrait', true)}
+          ${this.image(anchor.portrait, 'anchor-portrait', '展开人设图')}
           <button type="button" class="anchor-character-details" data-anchor-id="${escape(anchor.id)}">
           <span><strong>${escape(anchor.name)}</strong>${anchor.aliases.length ? `<span class="anchor-aliases">又称：${escape(anchor.aliases.join('、'))}</span>` : ''}<span class="anchor-tag-excerpt">${escape(anchor.appearance)}</span></span>
           <span class="anchor-edit-label">编辑</span>
           </button>
         </div>
-        <ul class="anchor-wardrobe">${anchor.outfits.map(outfit => `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="${escape(outfit.id)}"><span>${escape(outfit.name)}</span>${anchor.selectedOutfitId === outfit.id ? '<small>当前服装</small>' : ''}</button></li>`).join('')}${this.sharedDefaultItem(anchor)}
+        ${this.repository?.outfitPortraits ? `<div class="anchor-shots" data-anchor-shots hidden>${BODY_SHOTS.map(([shot, label]) => `<span data-shot-preview="${shot}" data-shot-name="${label}" hidden></span>`).join('')}</div>` : ''}
+        <ul class="anchor-wardrobe"${this.repository?.outfitPortraits ? ` data-outfit-portraits="${escape(anchor.id)}"` : ''}>${anchor.outfits.map(outfit => `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="${escape(outfit.id)}"><span>${escape(outfit.name)}</span>${anchor.selectedOutfitId === outfit.id ? '<small>当前服装</small>' : ''}</button>${this.outfitPreviewSlot(outfit.id, outfit.name)}</li>`).join('')}${this.sharedDefaultItem(anchor)}
           <li><button type="button" class="anchor-add-outfit" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="new">＋ 添加服装</button></li>
         </ul>
       </article>`;
+  }
+
+  private outfitPreviewSlot(id: string, name: string): string {
+    return this.repository?.outfitPortraits
+      ? `<span data-outfit-preview="${escape(id)}" data-outfit-name="${escape(name)}" hidden></span>` : '';
+  }
+
+  private watchOutfitPreviews(): void {
+    // Observing the whole record also covers a character without outfits whose body shots were drawn.
+    const records = this.container?.querySelectorAll<HTMLElement>('.anchor-record:has([data-outfit-portraits])');
+    if (!records?.length) return;
+    const controller = new AbortController();
+    this.outfitPreviews = controller;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const record = entry.target as HTMLElement;
+        observer.unobserve(record);
+        void this.showOutfitPreviews(record.querySelector<HTMLElement>('[data-outfit-portraits]')!, controller.signal);
+      }
+    }, { rootMargin: '200px' });
+    controller.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+    for (const record of Array.from(records)) observer.observe(record);
+  }
+
+  /** One request serves the outfit pictures and the body shots of a character. */
+  private async showOutfitPreviews(list: HTMLElement, signal: AbortSignal): Promise<void> {
+    try {
+      const portraits = await this.repository?.outfitPortraits?.(list.dataset.outfitPortraits!, signal);
+      if (signal.aborted || !portraits) return;
+      for (const slot of Array.from(list.querySelectorAll<HTMLElement>('[data-outfit-preview]'))) {
+        const image = portraits.outfits.get(slot.dataset.outfitPreview!);
+        if (!image) continue;
+        slot.innerHTML = this.image(image, 'anchor-outfit-portrait', `展开${slot.dataset.outfitName}服装图`);
+        slot.hidden = false;
+      }
+      const strip = list.parentElement?.querySelector<HTMLElement>('[data-anchor-shots]');
+      for (const slot of Array.from(strip?.querySelectorAll<HTMLElement>('[data-shot-preview]') ?? [])) {
+        const image = portraits.shots[slot.dataset.shotPreview as BodyShot];
+        if (!image) continue;
+        slot.innerHTML = this.image(image, 'anchor-shot-image', `展开${slot.dataset.shotName}`) + `<small>${escape(slot.dataset.shotName!)}</small>`;
+        slot.hidden = false;
+      }
+      if (strip) strip.hidden = !strip.querySelector('[data-shot-preview]:not([hidden])');
+    } catch {
+      if (signal.aborted) return;
+      const status = document.createElement('li');
+      status.className = 'config-status is-error';
+      status.setAttribute('role', 'status');
+      status.textContent = '服装图暂时无法读取。';
+      list.append(status);
+    }
   }
 
   private libraryView(): string {
@@ -357,6 +425,7 @@ export class AnchorConfig {
     if (!results || this.draft || this.tab !== 'anchors') return;
     this.releaseUrls();
     results.innerHTML = this.anchorResults();
+    this.watchOutfitPreviews();
     const status = this.container?.querySelector<HTMLElement>('[data-anchor-search-status]');
     if (status) status.textContent = this.searchStatus();
   }
@@ -393,7 +462,7 @@ export class AnchorConfig {
     const exists = this.anchors.some(anchor => anchor.id === draft.id);
     return `<div class="anchor-toolbar"><h3 class="subsection-title">${exists ? '编辑角色' : '配置角色'}</h3><button type="button" class="text-button" data-anchor-action="back"${this.busy ? ' disabled' : ''}>返回列表</button></div>
       <fieldset class="anchor-editor"${this.busy ? ' disabled' : ''}>
-        <div class="anchor-identity">${this.image(draft.portrait, 'anchor-editor-portrait', true)}
+        <div class="anchor-identity">${this.image(draft.portrait, 'anchor-editor-portrait', '展开人设图')}
           <div class="anchor-identity-fields"><label class="config-field"><span>角色中文名称</span><input type="text" data-anchor-field="name" value="${escape(draft.name)}" maxlength="${ANCHOR_NAME_LIMIT}" placeholder="例如：莎莉" autocomplete="off"></label>
             <label class="config-field"><span>别名与称呼</span><textarea rows="3" data-anchor-field="aliases" spellcheck="false" placeholder="每行一个，也可用逗号分隔" aria-describedby="anchor-aliases-hint">${escape(draft.aliases.join('\n'))}</textarea></label>
             <p class="config-status" id="anchor-aliases-hint">每个称呼需含汉字，最多 ${ANCHOR_ALIAS_LIMIT} 个；可用换行、中英文逗号分隔。别名共用当前角色的外貌与服装。</p>

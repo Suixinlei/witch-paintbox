@@ -55,6 +55,7 @@ function selectableTags(prompt) {
         tags.push(tail);
     return tags;
 }
+const BODY_SHOTS = [['front', '裸体正面'], ['side', '裸体侧面'], ['genitals', '下体']];
 /** Fired on the editor's container when the preset binding changes outside the editor, so the portrait hint re-renders. */
 export const ARTIST_PRESET_CHANGED = 'witch-paintbox:artist-preset-changed';
 export class AnchorConfig {
@@ -93,6 +94,7 @@ export class AnchorConfig {
     picker = null;
     urls = [];
     portraitPreview = null;
+    outfitPreviews = null;
     notice = '';
     failed = false;
     portraitRequest = null;
@@ -149,18 +151,20 @@ export class AnchorConfig {
     }
     destroy() { this.cancelPortrait(); this.unmount(); }
     releaseUrls() {
+        this.outfitPreviews?.abort();
+        this.outfitPreviews = null;
         this.portraitPreview?.close();
         this.portraitPreview?.remove();
         this.portraitPreview = null;
         this.urls.splice(0).forEach(url => URL.revokeObjectURL(url));
     }
-    image(blob, className, preview = false) {
+    image(blob, className, previewLabel) {
         if (!blob)
             return `<span class="${className} anchor-no-image" aria-label="尚未设置角色图">✦</span>`;
         const url = URL.createObjectURL(blob);
         this.urls.push(url);
         const image = `<img class="${className}" src="${url}" alt="" loading="lazy">`;
-        return preview ? `<button type="button" class="anchor-preview-button" data-anchor-preview aria-label="展开人设图">${image}</button>` : image;
+        return previewLabel ? `<button type="button" class="anchor-preview-button" data-anchor-preview aria-label="${escape(previewLabel)}">${image}</button>` : image;
     }
     previewPortrait(source) {
         this.portraitPreview?.close();
@@ -268,7 +272,7 @@ export class AnchorConfig {
     sharedDefaultItem(anchor) {
         const shared = defaultOutfit(anchor, this.sharedOutfits);
         return shared && isSharedOutfitReference(anchor.selectedOutfitId)
-            ? `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-shared-default><span>${escape(shared.name)}</span><small>当前服装 · 通用</small></button></li>` : '';
+            ? `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-shared-default><span>${escape(shared.name)}</span><small>当前服装 · 通用</small></button>${this.outfitPreviewSlot(anchor.selectedOutfitId, shared.name)}</li>` : '';
     }
     /** The shared outfits a character can wear by reference; the selection stores `shared:<id>`, not a copy of the tags. */
     sharedOutfitOptions() {
@@ -303,6 +307,7 @@ export class AnchorConfig {
       <p class="config-status${this.failed ? ' is-error' : ''}" data-anchor-status role="status">${escape(this.notice)}</p>
     </div>`;
         this.syncPortrait();
+        this.watchOutfitPreviews();
     }
     roundView() {
         return `<div class="anchor-toolbar"><p class="config-status">当前聊天最新 AI 回复的已生成图片。点击图片与 tag，配置单个角色。</p>
@@ -324,16 +329,75 @@ export class AnchorConfig {
     anchorRecord(anchor) {
         return `<article class="anchor-record">
         <div class="anchor-character">
-          ${this.image(anchor.portrait, 'anchor-portrait', true)}
+          ${this.image(anchor.portrait, 'anchor-portrait', '展开人设图')}
           <button type="button" class="anchor-character-details" data-anchor-id="${escape(anchor.id)}">
           <span><strong>${escape(anchor.name)}</strong>${anchor.aliases.length ? `<span class="anchor-aliases">又称：${escape(anchor.aliases.join('、'))}</span>` : ''}<span class="anchor-tag-excerpt">${escape(anchor.appearance)}</span></span>
           <span class="anchor-edit-label">编辑</span>
           </button>
         </div>
-        <ul class="anchor-wardrobe">${anchor.outfits.map(outfit => `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="${escape(outfit.id)}"><span>${escape(outfit.name)}</span>${anchor.selectedOutfitId === outfit.id ? '<small>当前服装</small>' : ''}</button></li>`).join('')}${this.sharedDefaultItem(anchor)}
+        ${this.repository?.outfitPortraits ? `<div class="anchor-shots" data-anchor-shots hidden>${BODY_SHOTS.map(([shot, label]) => `<span data-shot-preview="${shot}" data-shot-name="${label}" hidden></span>`).join('')}</div>` : ''}
+        <ul class="anchor-wardrobe"${this.repository?.outfitPortraits ? ` data-outfit-portraits="${escape(anchor.id)}"` : ''}>${anchor.outfits.map(outfit => `<li><button type="button" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="${escape(outfit.id)}"><span>${escape(outfit.name)}</span>${anchor.selectedOutfitId === outfit.id ? '<small>当前服装</small>' : ''}</button>${this.outfitPreviewSlot(outfit.id, outfit.name)}</li>`).join('')}${this.sharedDefaultItem(anchor)}
           <li><button type="button" class="anchor-add-outfit" data-anchor-id="${escape(anchor.id)}" data-anchor-outfit="new">＋ 添加服装</button></li>
         </ul>
       </article>`;
+    }
+    outfitPreviewSlot(id, name) {
+        return this.repository?.outfitPortraits
+            ? `<span data-outfit-preview="${escape(id)}" data-outfit-name="${escape(name)}" hidden></span>` : '';
+    }
+    watchOutfitPreviews() {
+        // Observing the whole record also covers a character without outfits whose body shots were drawn.
+        const records = this.container?.querySelectorAll('.anchor-record:has([data-outfit-portraits])');
+        if (!records?.length)
+            return;
+        const controller = new AbortController();
+        this.outfitPreviews = controller;
+        const observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting)
+                    continue;
+                const record = entry.target;
+                observer.unobserve(record);
+                void this.showOutfitPreviews(record.querySelector('[data-outfit-portraits]'), controller.signal);
+            }
+        }, { rootMargin: '200px' });
+        controller.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+        for (const record of Array.from(records))
+            observer.observe(record);
+    }
+    /** One request serves the outfit pictures and the body shots of a character. */
+    async showOutfitPreviews(list, signal) {
+        try {
+            const portraits = await this.repository?.outfitPortraits?.(list.dataset.outfitPortraits, signal);
+            if (signal.aborted || !portraits)
+                return;
+            for (const slot of Array.from(list.querySelectorAll('[data-outfit-preview]'))) {
+                const image = portraits.outfits.get(slot.dataset.outfitPreview);
+                if (!image)
+                    continue;
+                slot.innerHTML = this.image(image, 'anchor-outfit-portrait', `展开${slot.dataset.outfitName}服装图`);
+                slot.hidden = false;
+            }
+            const strip = list.parentElement?.querySelector('[data-anchor-shots]');
+            for (const slot of Array.from(strip?.querySelectorAll('[data-shot-preview]') ?? [])) {
+                const image = portraits.shots[slot.dataset.shotPreview];
+                if (!image)
+                    continue;
+                slot.innerHTML = this.image(image, 'anchor-shot-image', `展开${slot.dataset.shotName}`) + `<small>${escape(slot.dataset.shotName)}</small>`;
+                slot.hidden = false;
+            }
+            if (strip)
+                strip.hidden = !strip.querySelector('[data-shot-preview]:not([hidden])');
+        }
+        catch {
+            if (signal.aborted)
+                return;
+            const status = document.createElement('li');
+            status.className = 'config-status is-error';
+            status.setAttribute('role', 'status');
+            status.textContent = '服装图暂时无法读取。';
+            list.append(status);
+        }
     }
     libraryView() {
         return `<div class="anchor-toolbar"><p class="config-status">固定外貌与服装分别保存；模型 API 的标签锚定条目会展示角色、别名与完整服装库。</p>
@@ -362,6 +426,7 @@ export class AnchorConfig {
             return;
         this.releaseUrls();
         results.innerHTML = this.anchorResults();
+        this.watchOutfitPreviews();
         const status = this.container?.querySelector('[data-anchor-search-status]');
         if (status)
             status.textContent = this.searchStatus();
@@ -396,7 +461,7 @@ export class AnchorConfig {
         const exists = this.anchors.some(anchor => anchor.id === draft.id);
         return `<div class="anchor-toolbar"><h3 class="subsection-title">${exists ? '编辑角色' : '配置角色'}</h3><button type="button" class="text-button" data-anchor-action="back"${this.busy ? ' disabled' : ''}>返回列表</button></div>
       <fieldset class="anchor-editor"${this.busy ? ' disabled' : ''}>
-        <div class="anchor-identity">${this.image(draft.portrait, 'anchor-editor-portrait', true)}
+        <div class="anchor-identity">${this.image(draft.portrait, 'anchor-editor-portrait', '展开人设图')}
           <div class="anchor-identity-fields"><label class="config-field"><span>角色中文名称</span><input type="text" data-anchor-field="name" value="${escape(draft.name)}" maxlength="${ANCHOR_NAME_LIMIT}" placeholder="例如：莎莉" autocomplete="off"></label>
             <label class="config-field"><span>别名与称呼</span><textarea rows="3" data-anchor-field="aliases" spellcheck="false" placeholder="每行一个，也可用逗号分隔" aria-describedby="anchor-aliases-hint">${escape(draft.aliases.join('\n'))}</textarea></label>
             <p class="config-status" id="anchor-aliases-hint">每个称呼需含汉字，最多 ${ANCHOR_ALIAS_LIMIT} 个；可用换行、中英文逗号分隔。别名共用当前角色的外貌与服装。</p>

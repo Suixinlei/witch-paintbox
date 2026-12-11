@@ -1,4 +1,4 @@
-import { AnchorConfig } from './anchor-config.js';
+import { AnchorConfig, type AnchorPortraits } from './anchor-config.js';
 import type { CharacterAnchor } from './anchor-store.js';
 
 export type PortableAnchor = Omit<CharacterAnchor, 'portrait'> & { portrait: string | null };
@@ -25,7 +25,8 @@ async function encode(anchor: CharacterAnchor): Promise<PortableAnchor> {
 
 /** Use the same character and outfit editor for a Risu card's isolated library; the card's bound artist preset drives 生成角色图. */
 export function mountRisuCardAnchors(container: HTMLElement, read: () => PortableAnchor[],
-  save: (anchors: PortableAnchor[]) => Promise<void>, artistPresetId?: () => string | undefined): () => void {
+  save: (anchors: PortableAnchor[]) => Promise<void>, artistPresetId?: () => string | undefined,
+  outfitPortraits?: (id: string, signal: AbortSignal) => Promise<AnchorPortraits>): () => void {
   const editor = new AnchorConfig({
     load: () => Promise.all(read().map(decode)),
     async save(anchor) {
@@ -34,6 +35,7 @@ export function mountRisuCardAnchors(container: HTMLElement, read: () => Portabl
     },
     async remove(id) { await save(read().filter(item => item.id !== id)); },
     artistPresetId: artistPresetId ? () => artistPresetId() : undefined,
+    outfitPortraits,
   });
   editor.mount(container, 'anchors', true);
   return () => editor.destroy();

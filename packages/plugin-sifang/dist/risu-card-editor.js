@@ -18,7 +18,7 @@ async function encode(anchor) {
     return { ...anchor, portrait };
 }
 /** Use the same character and outfit editor for a Risu card's isolated library; the card's bound artist preset drives 生成角色图. */
-export function mountRisuCardAnchors(container, read, save, artistPresetId) {
+export function mountRisuCardAnchors(container, read, save, artistPresetId, outfitPortraits) {
     const editor = new AnchorConfig({
         load: () => Promise.all(read().map(decode)),
         async save(anchor) {
@@ -27,6 +27,7 @@ export function mountRisuCardAnchors(container, read, save, artistPresetId) {
         },
         async remove(id) { await save(read().filter(item => item.id !== id)); },
         artistPresetId: artistPresetId ? () => artistPresetId() : undefined,
+        outfitPortraits,
     });
     editor.mount(container, 'anchors', true);
     return () => editor.destroy();
