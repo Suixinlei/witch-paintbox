@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { RequestError } from './request.mjs';
+import { drawTrace, logDrawTiming } from './draw-timing.mjs';
 
 // Persist identity even after history retention deletes an image.
 export function openDrawInbox(directory, draw, hasImage) {
@@ -59,7 +60,10 @@ export function openDrawInbox(directory, draw, hasImage) {
       const fingerprint = createHash('sha256').update(payload).digest('hex');
       const old = byId.get(id);
       if (old && old.fingerprint !== fingerprint) throw new RequestError('图片 ID 已用于其他绘图内容。', 409);
-      if (!old) db.prepare("INSERT INTO draws VALUES (?,?,?,'queued',NULL)").run(id, fingerprint, payload);
+      if (!old) {
+        db.prepare("INSERT INTO draws VALUES (?,?,?,'queued',NULL)").run(id, fingerprint, payload);
+        logDrawTiming(drawTrace(id), 'accepted');
+      }
       return { id };
     },
     completed(ids) {

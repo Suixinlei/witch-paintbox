@@ -17,6 +17,7 @@ import { prepareImagePrompt } from '@witch-paintbox/plugin-sifang/runtime/image-
 import { defaultSettings } from '@witch-paintbox/plugin-sifang/runtime/settings.js';
 import { openDrawInbox } from './draw-inbox.mjs';
 import { createImageJobs } from './jobs.mjs';
+import { archivedPortraits } from './risu-outfit-portraits.mjs';
 import { openRisuConfig, createPortraitThumbnails, portraitLink, portraitPaths, risuCardId, risuLibrary } from './risu.mjs';
 import { bounds, historyDraft, invalid, object, readBody, readJson, readPacket, RequestError, sendJson, sendPacket, text } from './request.mjs';
 
@@ -206,6 +207,18 @@ async function route(req, res, signal, isRisu) {
         : { blobIndex: blobs.length - 1 }) });
     }
     return data.links ? sendJson(res, { revision, portraits }) : sendPacket(res, packet({ revision, portraits }, blobs));
+  }
+  if (path === '/v1/admin/risu/outfit-portraits') {
+    const { cardId, anchorId } = await readJson(req);
+    if (!risuCardId(cardId) || !text(anchorId, 128) || !anchorId) invalid();
+    const anchor = risu.card(cardId)?.library.anchors.find(({ id }) => id === anchorId);
+    if (!anchor) throw new RequestError('角色不存在。', 404);
+    const archived = await archivedPortraits(env.PAINTBOX_PORTRAIT_ARCHIVE, cardId, anchor, portraitThumbnails);
+    res.setHeader('Cache-Control', 'private, no-store');
+    // Body shots follow the outfit pictures in the same blob list.
+    return sendPacket(res, packet({ outfitIds: archived.outfits.map(({ id }) => id),
+      shots: archived.shots.map(({ shot, label }, index) => ({ shot, label, index: archived.outfits.length + index })) },
+    [...archived.outfits, ...archived.shots].map(({ webp }) => new Blob([webp], { type: 'image/webp' }))));
   }
   if (path === '/v1/admin/risu/preferences') return sendJson(res, { revision: await risu.savePreferences(await readJson(req), signal) });
   if (path === '/v1/admin/risu/cards') return sendJson(res, { revision: await risu.putCards(await readJson(req, 128 * 1024 * 1024), signal) });

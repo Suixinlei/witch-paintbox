@@ -17,6 +17,7 @@ import { MAX_IMAGE_MARKERS, MAX_ORIGINAL_LENGTH, parseImageMarkers } from '@witc
 import { packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
 import { requestServiceModel } from '@witch-paintbox/plugin-sifang/runtime/model-api.js';
 import { bounds, DRAW_INTERVAL_MS, fetchLocalModel, fetchNovelAI, historyDraft, invalid, object, RequestError, text } from './request.mjs';
+import { drawTrace, logDrawTiming } from './draw-timing.mjs';
 
 const MAX_PENDING_IMAGES = 12;
 // A status block can list a whole cast; the plugin cuts what it sends to stay below this.
@@ -164,7 +165,9 @@ export function createImageJobs({ config, library, defaultModel }) {
     return packet({ ...plan, pictures }, blobs);
   }
 
-  async function generate(data, snapshot, signal, beforeProvider) {
+  async function generate(data, snapshot, signal, beforeProvider, trace, timing) {
+    const prepareStartedAt = performance.now();
+    timing.stage = 'prepare';
     if (!object(data) || !object(data.input)) invalid();
     const { input } = data;
     const draft = data.history === undefined ? undefined : historyDraft(data.history);
@@ -203,16 +206,37 @@ export function createImageJobs({ config, library, defaultModel }) {
       ? prompt.positive === artistPositive ? '' : prompt.positive.slice(artistPositive.length + 2)
       : prompt.positive;
     const copyPrompt = [basePositive, ...prompt.characters.map(character => character.positive)].filter(Boolean).join(',\n');
+    const preparedAt = performance.now();
+    timing.prepareMs = Math.round(preparedAt - prepareStartedAt);
+    timing.stage = 'providerPrepare';
+    let headersAt;
+    const send = async (url, options) => {
+      const requestAt = performance.now();
+      timing.providerPrepareMs = Math.round(requestAt - preparedAt);
+      timing.stage = 'responseHeaders';
+      logDrawTiming(trace, 'request', timing);
+      try {
+        const response = await fetchNovelAI(url, options, attempt => { timing.attempts = attempt; });
+        timing.httpStatus = response.status;
+        if (response.ok) headersAt = performance.now();
+        timing.stage = response.ok ? 'downloadDecode' : 'httpStatus';
+        return response;
+      } finally {
+        timing.responseHeadersMs = Math.round(performance.now() - requestAt);
+      }
+    };
     const drawProvider = async () => {
       try {
         return await drawNovelAI(settings, prompt, signal, undefined, {
           state: snapshot.vibes, encode: (connection, image, model, amount, job) => library.cachedEncoding(connection, image, model, amount, job, encodeVibe),
-        }, fetchNovelAI);
+        }, send);
       } catch (error) {
         // One line per failed picture. The history id ties it to the plugin's job; only the service's own words or an error code are printed.
         if (error?.fault) console.warn(`画匣配图失败 [${draft?.id ?? '-'}] ${error.message}`);
         else console.error('画匣配图失败', error?.code || error?.name || 'Error');
         throw error;
+      } finally {
+        if (headersAt !== undefined) timing.downloadDecodeMs = Math.round(performance.now() - headersAt);
       }
     };
     beforeProvider?.();
@@ -222,10 +246,14 @@ export function createImageJobs({ config, library, defaultModel }) {
     if (!draft) return { result, blob };
     const createdAt = Date.now();
     const history = { id: draft.id, createdAt };
+    const historyStartedAt = performance.now();
+    timing.stage = 'history';
     try {
       if (!await library.put({ ...result, ...draft, blob, createdAt })) history.error = '该历史标识已存在。';
     } catch {
       history.error = '服务未能写入图片历史，请检查服务的数据目录与可用空间。';
+    } finally {
+      timing.historyMs = Math.round(performance.now() - historyStartedAt);
     }
     return { result, history, blob };
   }
@@ -247,16 +275,24 @@ export function createImageJobs({ config, library, defaultModel }) {
   };
 
   function scheduleDraw(data, snapshot, signal, batchTiming, beforeProvider) {
+    const queuedAt = performance.now();
+    const trace = drawTrace(data.history?.id);
     return draws.enqueue(async () => {
       const delay = Math.max(nextDrawAt, batchTiming?.readyAt ?? 0) - performance.now();
       if (delay > 0) await wait(Math.ceil(delay), undefined, { signal });
       signal.throwIfAborted();
+      const timing = { queueMs: Math.round(performance.now() - queuedAt), attempts: 0 };
+      let outcome = 'failed';
       // A caller's disconnect does not free a slot after the provider request starts.
-      try { return await generate(data, snapshot, AbortSignal.timeout(DRAW_TIMEOUT_MS), beforeProvider); }
-      finally {
+      try {
+        const result = await generate(data, snapshot, AbortSignal.timeout(DRAW_TIMEOUT_MS), beforeProvider, trace, timing);
+        if (!result.history?.error) outcome = 'done';
+        return result;
+      } finally {
         const finishedAt = performance.now();
         nextDrawAt = finishedAt + DRAW_INTERVAL_MS;
         if (batchTiming) batchTiming.readyAt = finishedAt + batchTiming.delay;
+        logDrawTiming(trace, 'finished', { ...timing, outcome, totalMs: Math.round(finishedAt - queuedAt) });
       }
     }, signal);
   }

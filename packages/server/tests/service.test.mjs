@@ -26,6 +26,7 @@ import { setServiceRasterDecoder } from '@witch-paintbox/plugin-sifang/runtime/r
 import { PACKET_TYPE, packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
 import { openRisuConfig, risuDefaults, risuLibrary } from '../risu.mjs';
 import { createImageJobs } from '../jobs.mjs';
+import { drawTrace } from '../draw-timing.mjs';
 
 test('Risu migrates old character outfits once, backs up the original and preserves card isolation', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'paintbox-risu-migration-'));
@@ -371,6 +372,7 @@ test('standalone service plans once, returns a binary image once and keeps histo
       let stderr = '';
       child.stderr.on('data', part => { stderr += part.toString(); serviceLog += part.toString(); });
       child.stdout.on('data', part => {
+        serviceLog += part.toString();
         log += part.toString();
         const address = /127\.0\.0\.1:(\d+)/.exec(log);
         if (address) { clearTimeout(timer); resolve(address[1]); }
@@ -729,6 +731,29 @@ test('standalone service plans once, returns a binary image once and keeps histo
     assert.equal(oilDraw.status, 200);
     assert.equal((await unpack(await oilDraw.blob())).value.copyPrompt, 'moonlit courtyard');
     assert.equal(calls.at(-1).body.input, 'thick oil paint, moonlit courtyard');
+    const timings = async id => {
+      const trace = drawTrace(id);
+      let entries;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        entries = Array.from(serviceLog.matchAll(/^画匣生图耗时 (.*)\n/gm), match => JSON.parse(match[1]))
+          .filter(item => item.trace === trace);
+        if (entries.some(item => item.event === 'finished')) return entries;
+        await wait(25);
+      }
+      return entries;
+    };
+    const oilTimings = await timings('oil-draw');
+    assert.deepEqual(oilTimings.map(item => item.event), ['request', 'finished']);
+    const oilTiming = oilTimings[1];
+    assert.equal(oilTiming.outcome, 'done');
+    assert.equal(oilTiming.httpStatus, 200);
+    assert.equal(oilTiming.attempts, 1);
+    for (const key of ['queueMs', 'prepareMs', 'providerPrepareMs', 'responseHeadersMs', 'downloadDecodeMs', 'historyMs', 'totalMs']) {
+      assert.ok(Number.isInteger(oilTiming[key]) && oilTiming[key] >= 0, key);
+    }
+    assert.ok(oilTiming.responseHeadersMs >= 50, 'the fixture delays its response headers');
+    assert.ok(!JSON.stringify(oilTimings).includes('moonlit courtyard'));
+
 
     settings.artists = [{ ...settings.artists[0], positive: 'updated ink wash' }];
     assert.equal((await send('config', config(stylesRevision))).status, 200);
@@ -772,6 +797,12 @@ test('standalone service plans once, returns a binary image once and keeps histo
       history: { id: 'dropped-draw', markerKey: JSON.stringify(['scope', 'dropped', 'floor']), title: '断线' } });
     assert.equal(dropped.status, 502);
     assert.match((await dropped.json()).error, /〔等待响应时连接出错（[A-Z_]+），已等 \d+ 秒〕$/);
+    const droppedTiming = (await timings('dropped-draw')).at(-1);
+    assert.equal(droppedTiming.event, 'finished');
+    assert.equal(droppedTiming.outcome, 'failed');
+    assert.equal(droppedTiming.stage, 'responseHeaders');
+    assert.equal(droppedTiming.attempts, 1);
+    assert.equal(droppedTiming.downloadDecodeMs, undefined);
     let logged;
     for (let poll = 0; poll < 40 && !logged; poll++) {
       logged = serviceLog.split('\n').filter(line => line.includes('画匣配图失败 ['));

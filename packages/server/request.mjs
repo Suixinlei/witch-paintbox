@@ -15,10 +15,11 @@ function failedBeforeSubmission(error) {
     || (cause?.code === 'ECONNRESET' && cause.message?.includes('before secure TLS connection was established'));
 }
 
-export async function fetchNovelAI(url, options) {
+export async function fetchNovelAI(url, options, onAttempt) {
   for (let attempt = 1; ; attempt++) {
     options.signal.throwIfAborted();
     try {
+      onAttempt?.(attempt);
       return await fetch(url, options);
     } catch (error) {
       options.signal.throwIfAborted();

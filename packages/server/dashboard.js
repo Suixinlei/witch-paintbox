@@ -415,7 +415,12 @@ function fieldsForCard(entry) {
     draft.revision = saved.revision;
     library.anchors = next;
     byId('card-people-count').textContent = `${next.length} 人`;
-  }, () => entry.artistPresetIds?.novelai);
+  }, () => entry.artistPresetIds?.novelai, async (anchorId, signal) => {
+    const response = await request('admin/risu/outfit-portraits', { cardId: card.chaId, anchorId }, signal);
+    const { value, blobs } = await unpack(await response.blob());
+    return { outfits: new Map(value.outfitIds.map((id, index) => [id, blobs[index]])),
+      shots: Object.fromEntries((value.shots ?? []).map(shot => [shot.shot, blobs[shot.index]])) };
+  });
 }
 
 function updateCardFields(entry) {

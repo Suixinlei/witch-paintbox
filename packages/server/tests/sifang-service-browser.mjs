@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,10 +47,11 @@ const web = createServer(async (req, res) => {
 await Promise.all([web, upstream].map(server => { server.listen(0, '127.0.0.1'); return once(server, 'listening'); }));
 const origin = server => `http://127.0.0.1:${server.address().port}`;
 const directory = await mkdtemp(join(tmpdir(), 'paintbox-sifang-browser-'));
+const portraitArchive = join(directory, 'portrait-archive');
 const token = randomBytes(32).toString('hex');
 const child = spawn(process.execPath, [fileURLToPath(new URL('../index.mjs', import.meta.url))], { windowsHide: true, env: {
   ...process.env, PAINTBOX_HOST: '127.0.0.1', PAINTBOX_PORT: '0', PAINTBOX_DATA_DIR: directory,
-  PAINTBOX_TOKEN: token, PAINTBOX_ORIGINS: origin(web), PAINTBOX_MODEL_URL: origin(upstream) + '/v1', PAINTBOX_MODEL_NAME: 'fixture-model',
+  PAINTBOX_TOKEN: token, PAINTBOX_PORTRAIT_ARCHIVE: portraitArchive, PAINTBOX_ORIGINS: origin(web), PAINTBOX_MODEL_URL: origin(upstream) + '/v1', PAINTBOX_MODEL_NAME: 'fixture-model',
 } });
 let browser;
 try {
@@ -757,7 +758,30 @@ try {
   const readCard = async () => (await cardApi('/v1/admin/risu/card', { id: 'fixture-card', withRevision: true })).json();
   const seeded = await readCard();
   seeded.entry.library.anchors.push({ id: 'portrait-artist-anchor', name: '绑定角色', aliases: [], appearance: 'bound appearance', negative: '',
+    outfits: [{ id: 'travel', name: '旅行装', tags: 'jacket' }, { id: 'formal', name: '正装', tags: 'suit' }],
+    selectedOutfitId: '', portrait: null, updatedAt: Date.now() });
+  // A character without any outfit still shows the body shots it was drawn in.
+  seeded.entry.library.anchors.push({ id: 'body-only-anchor', name: '只有裸体图', aliases: [], appearance: 'bound appearance', negative: '',
     outfits: [], selectedOutfitId: '', portrait: null, updatedAt: Date.now() });
+  const bodyOnly = join(portraitArchive, 'fixture-card', 'body-only-anchor');
+  await mkdir(bodyOnly, { recursive: true });
+  const bodyFile = join(bodyOnly, 'genitals.jpeg');
+  await writeFile(bodyFile, photo);
+  await writeFile(join(bodyOnly, 'index.json'), JSON.stringify([{ shot: 'genitals', view: '下体', file: bodyFile }]));
+  const archived = join(portraitArchive, 'fixture-card', 'portrait-artist-anchor');
+  await mkdir(archived, { recursive: true });
+  const outfitFile = join(archived, 'travel.jpeg');
+  await writeFile(outfitFile, photo);
+  await writeFile(join(archived, 'index.json'), JSON.stringify([
+    { shot: 'outfit', view: '服装', outfitId: 'travel', file: outfitFile },
+    { shot: 'outfit', view: '服装', outfitId: 'travel', file: join(archived, 'deleted.jpeg') },
+    { shot: 'front', outfitId: 'formal', file: outfitFile },
+    { shot: 'genitals', view: '下体', file: join(archived, 'deleted.jpeg') },
+    { shot: 'side', view: '裸体侧面', file: outfitFile },
+  ]));
+  const unauthenticated = await fetch(service + '/v1/admin/risu/outfit-portraits', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cardId: 'fixture-card', anchorId: 'portrait-artist-anchor' }) });
+  assert.equal(unauthenticated.status, 401);
   assert.ok((await cardApi('/v1/admin/risu/cards', { revision: seeded.revision, cards: [seeded.entry] })).ok);
   await portraitPage.goto(service + '/#cards');
   await portraitPage.locator('#token').fill(token);
@@ -765,7 +789,42 @@ try {
   await portraitPage.locator('#risu-card option[value="fixture-card"]').waitFor({ state: 'attached' });
   await portraitPage.locator('#risu-card').selectOption('fixture-card');
   await portraitPage.locator('#card-form').waitFor();
-  await portraitPage.waitForFunction(() => document.getElementById('card-people-count')?.textContent === '1 人');
+  await portraitPage.waitForFunction(() => document.getElementById('card-people-count')?.textContent === '2 人');
+  const outfitResponse = await cardApi('/v1/admin/risu/outfit-portraits', { cardId: 'fixture-card', anchorId: 'portrait-artist-anchor' });
+  assert.equal(outfitResponse.status, 200);
+  const outfitPictures = await unpack(await outfitResponse.blob());
+  assert.deepEqual(outfitPictures.value.outfitIds, ['travel']);
+  // Body shots follow the outfit pictures; a picture whose file is gone is skipped.
+  assert.deepEqual(outfitPictures.value.shots, [{ shot: 'front', label: '裸体正面', index: 1 }, { shot: 'side', label: '裸体侧面', index: 2 }]);
+  assert.equal(outfitPictures.blobs.length, 3);
+  const boundRecord = portraitPage.locator('#card-people .anchor-record', { hasText: '绑定角色' });
+  await boundRecord.scrollIntoViewIfNeeded();
+  const travelPreview = portraitPage.getByRole('button', { name: '展开旅行装服装图' });
+  await travelPreview.click();
+  const outfitDialog = portraitPage.getByRole('dialog', { name: '人设图预览' });
+  await outfitDialog.waitFor();
+  assert.ok(await outfitDialog.locator('img').evaluate(async image => {
+    await image.decode();
+    return image.naturalWidth === 64;
+  }));
+  await portraitPage.keyboard.press('Escape');
+  for (const name of ['展开裸体正面', '展开裸体侧面']) {
+    const shot = portraitPage.getByRole('button', { name });
+    await shot.click();
+    const shotDialog = portraitPage.getByRole('dialog', { name: '人设图预览' });
+    await shotDialog.waitFor();
+    assert.ok(await shotDialog.locator('img').evaluate(async image => { await image.decode(); return image.naturalWidth === 64; }));
+    await portraitPage.keyboard.press('Escape');
+  }
+  assert.equal(await boundRecord.getByRole('button', { name: '展开下体' }).count(), 0);
+  const bodyOnlyRecord = portraitPage.locator('#card-people .anchor-record', { hasText: '只有裸体图' });
+  await bodyOnlyRecord.scrollIntoViewIfNeeded();
+  await bodyOnlyRecord.getByRole('button', { name: '展开下体' }).waitFor();
+  assert.equal(await bodyOnlyRecord.locator('[data-outfit-preview]').count(), 0);
+  assert.equal(await portraitPage.getByRole('button', { name: '展开正装服装图' }).count(), 0);
+  assert.equal(await portraitPage.locator('#card-people [data-anchor-field="name"]').count(), 0);
+  await portraitPage.keyboard.press('Escape');
+  await outfitDialog.waitFor({ state: 'detached' });
   const openBound = () => portraitPage.locator('#card-people [data-anchor-id="portrait-artist-anchor"]').first().click();
   const portraitHint = text => portraitPage.locator('#card-people .anchor-portrait-hint', { hasText: text });
   const drawPortrait = async () => {
