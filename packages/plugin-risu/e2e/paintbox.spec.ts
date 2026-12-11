@@ -604,6 +604,44 @@ test("a summary's button draws that one picture, and the reply's button then dra
   expect(await requests(page, "/v1/plan")).toHaveLength(1);
 });
 
+test("separate pictures from one reply can be queued while the first is drawing", async ({
+  page,
+}) => {
+  await mockService(page);
+  let finishFirstDraw!: () => void;
+  const firstDraw = new Promise<void>((resolve) => {
+    finishFirstDraw = resolve;
+  });
+  await page.route("**/e2e-paintbox/v1/risu/draws", async (route) => {
+    if (route.request().postDataJSON().input.scene === "red paper boat, lake")
+      await firstDraw;
+    await route.fallback();
+  });
+  await installFixture(page);
+  await page.evaluate((text) => window.harness.emitRaw(text), reply);
+  await expect.poll(async () => (await planned(page)).length).toBe(2);
+  const [boat, pines] = await jobs(page);
+  const draw = (id: string) =>
+    page.evaluate((imageId) => window.harness.request("regenerate", true, imageId), id + ":0");
+  try {
+    const first = await draw(boat.id);
+    expect(first).toMatchObject({ accepted: true });
+    expect(await draw(boat.id)).toEqual(first);
+    const second = await draw(pines.id);
+    expect(second).toMatchObject({ accepted: true });
+    expect(second?.jobId).not.toBe(first?.jobId);
+    expect(await drawReply(page)).toMatchObject({ accepted: false });
+    expect((await snapshot(page)).calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "image-status", payload: expect.objectContaining({ imageId: boat.id + ":0", state: "pending" }) }),
+      expect.objectContaining({ kind: "image-status", payload: expect.objectContaining({ imageId: pines.id + ":0", state: "pending" }) }),
+    ]));
+  } finally {
+    finishFirstDraw();
+  }
+  await expect.poll(async () => (await attached(page)).length).toBe(2);
+  expect(await requests(page, "/v1/risu/draws")).toHaveLength(2);
+});
+
 test("filling the latest reply reuses its finished pictures", async ({
   page,
 }) => {

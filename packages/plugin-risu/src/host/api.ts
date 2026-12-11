@@ -52,6 +52,7 @@ export interface RisuApi {
     messageIndex: number;
     expectedMessageText: string;
     jobId: string;
+    imageId?: string;
     createdAt: number;
     state: string;
     message: string;

@@ -92,15 +92,18 @@ export function createGenerationService(deps: {
       !job.source?.chatId
     )
       return;
-    const siblings = state.jobs.filter(
-      (other) =>
-        other !== job &&
-        !other.supersededBy &&
-        (job.replaceReplyImages
-          ? !!other.illustrationBatch &&
-            other.illustrationBatch === job.illustrationBatch
-          : !other.replaceReplyImages && other.eventKey === job.eventKey),
-    );
+    const siblings = job.replacesImageId
+      ? []
+      : state.jobs.filter(
+          (other) =>
+            other !== job &&
+            !other.supersededBy &&
+            !other.replacesImageId &&
+            (job.replaceReplyImages
+              ? !!other.illustrationBatch &&
+                other.illustrationBatch === job.illustrationBatch
+              : !other.replaceReplyImages && other.eventKey === job.eventKey),
+        );
     const isPending = (job: GenerationJob) =>
       !job.awaitingClick &&
       (["pending", "preparing", "ready", "submitting"].includes(job.state) ||
@@ -124,7 +127,8 @@ export function createGenerationService(deps: {
       messageId: job.messageId || undefined,
       messageIndex: job.messageIndex,
       expectedMessageText: job.pair.assistantMessage,
-      jobId: job.illustrationBatch ?? job.id,
+      jobId: job.replacesImageId ? job.id : (job.illustrationBatch ?? job.id),
+      imageId: job.replacesImageId,
       createdAt: Date.now(),
       state: pending ? "pending" : failure ? "error" : "complete",
       message: pending

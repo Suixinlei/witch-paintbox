@@ -156,7 +156,8 @@ export function createWorker(deps: {
   const isActive = (job: GenerationJob) =>
     (!job.awaitingClick &&
       ["pending", "preparing", "ready", "submitting"].includes(job.state)) ||
-    state.inlineWorking.has(job.illustrationBatch ?? job.id) ||
+    (!!job.replaceReplyImages &&
+      state.inlineWorking.has(job.illustrationBatch ?? job.id)) ||
     state.inlineWorking.has(job.id);
   const needsCompose = (job: GenerationJob) =>
     !job.supersededBy &&
@@ -367,6 +368,22 @@ export function createWorker(deps: {
           : undefined;
         if (captured.imageId && !matchingImage)
           return { accepted: false, reason: "这张图没有可复用的配图记录" };
+        const active = sameTurn.filter(
+          (job) => !job.supersededBy && isActive(job),
+        );
+        if (matchingImage) {
+          const duplicate = active.find(
+            (job) => job.replacesImageId === captured.imageId,
+          );
+          if (duplicate) {
+            await publishMessageImageStatus(duplicate);
+            return { accepted: true, jobId: duplicate.id };
+          }
+          if (active.some((job) => !job.replacesImageId))
+            return { accepted: false, reason: "这条回复正在处理整楼配图" };
+        } else if (manual && active.some((job) => job.replacesImageId)) {
+          return { accepted: false, reason: "这条回复还有单张配图任务" };
+        }
         if (manual && captured.mode === "replace") {
           // The reply's button draws the plan waiting on it, each picture from its saved prompt.
           const pendingReplacements = new Set(
@@ -386,13 +403,6 @@ export function createWorker(deps: {
             drainAutomatic();
             return { accepted: true, jobId: planned[0].id };
           }
-        }
-        const previous =
-          sameTurn.find((job) => !job.supersededBy && isActive(job)) ??
-          sameTurn.at(-1);
-        if (previous && (!manual || isActive(previous))) {
-          await publishMessageImageStatus(previous);
-          return { accepted: true, jobId: previous.id };
         }
         if (matchingImage) {
           const replacement: GenerationJob = {
@@ -424,6 +434,11 @@ export function createWorker(deps: {
           await publishMessageImageStatus(replacement);
           drainAutomatic();
           return { accepted: true, jobId: replacement.id };
+        }
+        const previous = active[0] ?? sameTurn.at(-1);
+        if (previous && (!manual || isActive(previous))) {
+          await publishMessageImageStatus(previous);
+          return { accepted: true, jobId: previous.id };
         }
         if (manual && captured.mode === "fill") {
           const saved = sameTurn.filter(
