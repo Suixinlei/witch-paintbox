@@ -5,7 +5,7 @@
 #   scripts/docker.sh ps / logs -f / down
 set -euo pipefail
 cd "$(dirname "$0")/.."
-profile="${XDG_CONFIG_HOME:-$HOME/.config}/witch-paintbox/docker.env"
+profile="${XDG_CONFIG_HOME:-$HOME/.config}/risu-paintbox/docker.env"
 if command -v docker.exe >/dev/null; then
   export PAINTBOX_DOCKER_ENV="$(wslpath -w "$profile")"
   export WSLENV="PAINTBOX_DOCKER_ENV:PAINTBOX_IMAGE_TAG:PAINTBOX_DATA_VOLUME${WSLENV:+:$WSLENV}"

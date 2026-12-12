@@ -27,10 +27,10 @@ test('the generated WSL service.env loads back with the same values', async () =
 });
 
 test('Windows paths map to WSL mounts without changing native paths', () => {
-  assert.equal(localPath('D:\\Projects\\witch-paintbox', 'linux'), '/mnt/d/Projects/witch-paintbox');
+  assert.equal(localPath('D:\\Projects\\risu-paintbox', 'linux'), '/mnt/d/Projects/risu-paintbox');
   assert.equal(localPath('C:/Users/Example/AppData/Local', 'linux'), '/mnt/c/Users/Example/AppData/Local');
   assert.equal(localPath('/tmp/service.env', 'linux'), '/tmp/service.env');
-  assert.equal(localPath('D:\\Projects\\witch-paintbox', 'win32'), 'D:\\Projects\\witch-paintbox');
+  assert.equal(localPath('D:\\Projects\\risu-paintbox', 'win32'), 'D:\\Projects\\risu-paintbox');
 });
 
 test('explicit service.env resolves without querying Windows', () => {

@@ -1,4 +1,4 @@
-name: witch-paintbox
+name: risu-paintbox
 # The planning gateway is a container too: join its network and reach it by name, no host round-trip.
 networks:
   sub2api:
@@ -7,7 +7,7 @@ networks:
 services:
   server:
     build: .
-    image: witch-paintbox:${PAINTBOX_IMAGE_TAG:-latest}
+    image: risu-paintbox:${PAINTBOX_IMAGE_TAG:-latest}
     env_file:
       # Tokens and origins; update-server.mjs writes it from the Windows service.env.
       - path: ${PAINTBOX_DOCKER_ENV:-./.local/docker.env}

@@ -5,5 +5,5 @@ paintbox-data/
 __pycache__/
 *.pyc
 
-# Generated, runtime-only Sifang distribution
-packages/plugin-sifang/release/
+# Local build output
+packages/core/release/

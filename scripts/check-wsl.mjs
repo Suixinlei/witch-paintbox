@@ -11,7 +11,7 @@ if (pnpm.startsWith('/mnt/')) throw new Error(`pnpm points at a Windows installa
 const version = execFileSync(pnpm, ['--version'], { encoding: 'utf8' }).trim();
 if (version !== '11.25.0') throw new Error(`Unexpected pnpm version: ${version}`);
 const server = createRequire(new URL('../packages/server/package.json', import.meta.url));
-const plugin = createRequire(new URL('../packages/plugin-sifang/package.json', import.meta.url));
+const plugin = createRequire(new URL('../packages/core/package.json', import.meta.url));
 const sharp = server('sharp');
 await sharp({ create: { width: 1, height: 1, channels: 3, background: 'white' } }).png().toBuffer();
 plugin('esbuild').transformSync('const ready = true', { loader: 'js' });
