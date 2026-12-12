@@ -1,4 +1,4 @@
-import { academy } from "./mvu";
+import { usesMvu } from "./mvu";
 import type { RisuApi } from "./api";
 import type {
   OutputEvent,
@@ -130,7 +130,7 @@ export function createHostContext(
       throw Error("原回复已变化，请从原消息重新补图");
     return {
       rawAssistantMessage: message.data,
-      statusBefore: source.characterId===academy?undefined:statusBefore(chat, at),
+      statusBefore: usesMvu(source.characterId)?undefined:statusBefore(chat, at),
     };
   }
   return { activeContext, storedReply };

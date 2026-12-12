@@ -1,4 +1,4 @@
-import { academy } from "../host/mvu";
+import { usesMvu } from "../host/mvu";
 import type { Runtime } from "../shared/events";
 import type { HostContext } from "../host/context";
 import type { GenerationState } from "../domain/types";
@@ -34,7 +34,7 @@ export function createPreview(deps: {
       index,
       messageId: messages[index].chatId || "",
       pair: latestTurn(context.chat, index),
-      statusBefore: context.source.characterId===academy?undefined:statusBefore(context.chat, index),
+      statusBefore: usesMvu(context.source.characterId)?undefined:statusBefore(context.chat, index),
     };
   }
   async function previewAutomatic() {

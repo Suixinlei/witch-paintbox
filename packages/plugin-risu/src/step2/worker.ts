@@ -1,4 +1,4 @@
-import { academy } from "../host/mvu";
+import { usesMvu } from "../host/mvu";
 import type { Runtime } from "../shared/events";
 import type {
   GenerationJob,
@@ -308,7 +308,7 @@ export function createWorker(deps: {
           event.chatIndex,
         ),
         pair: latestTurn(event.chat, event.messageIndex),
-        statusBefore: event.char.chaId===academy?undefined:statusBefore(event.chat, event.messageIndex),
+        statusBefore: usesMvu(event.char.chaId)?undefined:statusBefore(event.chat, event.messageIndex),
         index: event.messageIndex,
         messageId: m.chatId || "",
       };

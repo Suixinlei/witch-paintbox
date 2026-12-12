@@ -1,5 +1,7 @@
 import type { RisuApi } from "./api";
-export const academy = "c699b607-5be7-4a2f-9749-8304a53b3231";
+const academy = "c699b607-5be7-4a2f-9749-8304a53b3231";
+const nier = "d84a407e-c810-4ca8-8bed-0b7851606c24";
+export const usesMvu = (cardId: string | undefined) => cardId === academy || cardId === nier;
 export type FloorRef = {chatId:string;characterIndex:number;chatIndex:number;index:number;messageId:string};
 type Response = {request:string;state?:Record<string,unknown>;settled?:boolean;error?:string};
 const pending = new Map<string,(value:Response)=>void>();

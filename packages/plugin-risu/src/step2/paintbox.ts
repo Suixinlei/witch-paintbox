@@ -1,4 +1,4 @@
-import {academy, readFloor, type FloorRef} from "../host/mvu";
+import {usesMvu, readFloor, type FloorRef} from "../host/mvu";
 import type { Illustration, Pair } from "../domain/types";
 import type { RisuApi } from "../host/api";
 import { statusBlocks } from "../shared/text";
@@ -209,8 +209,8 @@ export function createPaintbox(
     if (!original.trim()) return [];
     // The status blocks stay out of the story: they dress its people instead of carrying pictures.
     const reply = statusBlocks(pair.rawAssistantMessage ?? "");
-    if(risu.cardId===academy&&!floor)throw Error("缺少目标楼标识");
-    const mvu=risu.cardId===academy&&floor?await readFloor(api,risu.cardId,floor,pair.rawAssistantMessage??pair.assistantMessage):undefined;
+    if(usesMvu(risu.cardId)&&!floor)throw Error("缺少目标楼标识");
+    const mvu=usesMvu(risu.cardId)&&floor?await readFloor(api,risu.cardId,floor,pair.rawAssistantMessage??pair.assistantMessage):undefined;
     const status = {
       ...(reply ? { reply } : {}),
       ...(statusBefore ? { before: statusBefore } : {}),

@@ -1,4 +1,4 @@
-import { academy } from "../host/mvu";
+import { usesMvu } from "../host/mvu";
 import type { GenerationJob } from "../domain/types";
 import type { Storage } from "../shared/storage";
 import { digestHex } from "../shared/webcrypto";
@@ -101,7 +101,7 @@ function createJobStorage(storage: Storage) {
       }
       const jobs=expandJobIndex(value, (ref) => contexts.get(ref)!);
       for(const job of jobs){
-        if(job.source?.characterId!==academy||!job.pair?.rawAssistantMessage)continue;
+        if(!usesMvu(job.source?.characterId)||!job.pair?.rawAssistantMessage)continue;
         const raw=job.pair.rawAssistantMessage,close="</UpdateVariable>",at=raw.lastIndexOf(close),cut=at<0?0:at+close.length;
         job.pair.rawAssistantMessage=raw.slice(0,cut)+raw.slice(cut).replace(/<statusData>[uc]\|[^<>]*?<\/statusData>/g,"");
         delete job.statusBefore;
