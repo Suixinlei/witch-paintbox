@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
+import { unpack } from '@risu-paintbox/core/runtime/service-protocol.js';
 
 const { chromium } = await import(process.env.WITCH_PLAYWRIGHT || 'playwright');
 const photo = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#a68656' } }).jpeg().toBuffer();
@@ -36,17 +36,16 @@ const upstream = createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(output));
 });
 const repoRoot = new URL('../../../', import.meta.url);
-const manifest = JSON.parse(await readFile(new URL('manifest.json', repoRoot), 'utf8'));
 const web = createServer(async (req, res) => {
   if (req.url === '/') {
-    res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><div id="extensions_settings"></div><script type="module" src="/${manifest.js}"></script>`);
-  } else if (/^\/packages\/plugin-sifang\/(?:dist\/[\w/-]+\.js|style\.css)$/.test(req.url)) {
+    res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><div id="extensions_settings"></div><script type="module" src="/packages/core/dist/index.js"></script>`);
+  } else if (/^\/packages\/core\/(?:dist\/[\w/-]+\.js|style\.css)$/.test(req.url)) {
     res.writeHead(200, { 'Content-Type': req.url.endsWith('.css') ? 'text/css' : 'text/javascript' }).end(await readFile(new URL(req.url.slice(1), repoRoot)));
   } else res.writeHead(404).end();
 });
 await Promise.all([web, upstream].map(server => { server.listen(0, '127.0.0.1'); return once(server, 'listening'); }));
 const origin = server => `http://127.0.0.1:${server.address().port}`;
-const directory = await mkdtemp(join(tmpdir(), 'paintbox-sifang-browser-'));
+const directory = await mkdtemp(join(tmpdir(), 'paintbox-service-browser-'));
 const portraitArchive = join(directory, 'portrait-archive');
 const token = randomBytes(32).toString('hex');
 const child = spawn(process.execPath, [fileURLToPath(new URL('../index.mjs', import.meta.url))], { windowsHide: true, env: {
@@ -72,18 +71,16 @@ try {
   await admin.getByRole('button', { name: '进入管理' }).click();
   const editor = admin.locator('#service-editor');
   const adminHeaders = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
-  // Settings are filed by who uses them: shared, 四方 only, Risu only, then records.
   assert.deepEqual(await admin.locator('.page-nav .page-nav-group').evaluateAll(groups => groups.map(group => [
     group.dataset.scope, [...group.querySelectorAll('[data-dashboard-page]')].map(link => link.dataset.dashboardPage)])), [
     ['global', ['image', 'artists', 'model', 'prompts', 'worldbooks', 'outfits', 'transfer']],
-    ['sifang', ['anchors', 'sifang-workflow', 'sifang-appearance']],
     ['risu', ['risu-workflow', 'cards']],
     ['records', ['history']],
   ]);
   assert.deepEqual(await admin.locator('#page-picker optgroup').evaluateAll(groups => groups.map(group => [
     group.label, [...group.querySelectorAll('option')].map(option => option.value)])), [
     ['全局', ['image', 'artists', 'model', 'prompts', 'worldbooks', 'outfits', 'transfer']],
-    ['四方世界', ['anchors', 'sifang-workflow', 'sifang-appearance']], ['Risu', ['risu-workflow', 'cards']], ['记录', ['history']],
+    ['Risu', ['risu-workflow', 'cards']], ['记录', ['history']],
   ]);
   const seedCard = await fetch(service + '/v1/admin/risu/cards', { method: 'POST', headers: adminHeaders,
     body: JSON.stringify({ revision: null, cards: [{ card: { chaId: 'fixture-card', name: '测试卡' },
@@ -97,7 +94,7 @@ try {
   // The card arrived after the page loaded; 刷新状态 picks it up.
   await admin.locator('#refresh').click();
   await admin.locator('#scopes [data-scope="risu"]').getByText(/测试卡（0 人 · 0 处场景）/).waitFor();
-  assert.equal(await admin.locator('#scopes [data-scope="sifang"] a').count(), 3);
+  assert.equal(await admin.locator('#scopes [data-scope="sifang"]').count(), 0);
   await navigate('image');
   await editor.locator('[data-image-settings] [data-connection="key"]').waitFor();
   assert.equal(await editor.locator('[data-action="switch-provider"]').count(), 0);
@@ -165,23 +162,20 @@ try {
   await modelFields.locator('[data-model-status]').filter({ hasText: /^已保存。$/ }).waitFor();
   await admin.locator('#scopes').getByText('fixture-local-model').waitFor({ state: 'attached' });
 
-  // Risu and 四方 automation used to share one page; each now has its own.
   await navigate('risu-workflow');
   await admin.locator('#risu-workflow').waitFor();
   assert.ok(await editor.locator('[name="autoProcessReplies"]').isHidden());
   assert.equal(await admin.title(), 'Risu · 自动配图 · 魔女画匣');
-  await navigate('sifang-workflow');
-  assert.ok(await admin.locator('#risu-workflow').isHidden());
-  assert.ok(await editor.locator('[data-worldbook-file]').isHidden());
-  await editor.locator('[name="autoProcessReplies"]').waitFor();
-  assert.ok(await editor.locator('[name="imageRetentionDays"]').isHidden());
-  await admin.locator('[name="autoProcessReplies"]').check();
-  await admin.locator('[name="autoGenerateImages"]').check();
-  await admin.locator('[name="autoImageDelay"]').fill('0');
-  await admin.locator('[name="autoImageDelay"]').blur();
-  await admin.locator('[data-editor-status]').filter({ hasText: '已保存到服务' }).waitFor({ timeout: 5000 }).catch(async error => {
-    throw new Error(await admin.locator('[data-editor-status]').textContent(), { cause: error });
-  });
+  const saveWorkflow = () => admin.waitForResponse(response => response.url() === service + '/v1/config' && response.request().method() === 'POST');
+  async function setClientPreferences(changes) {
+    const saved = saveWorkflow();
+    await admin.evaluate(async updates => {
+      const { currentPreferences, saveSettings } = await import('/dist/settings.js');
+      saveSettings({ extensionSettings: {} }, { ...currentPreferences(), ...updates });
+    }, changes);
+    assert.ok((await saved).ok());
+  }
+  await setClientPreferences({ autoProcessReplies: true, autoGenerateImages: true, autoImageDelay: 0 });
   const prefs = await (await fetch(service + '/v1/client/preferences', { headers: { Authorization: 'Bearer ' + token } })).json();
   assert.equal(prefs.preferences.autoGenerateImages, true);
   assert.equal(prefs.preferences.autoProcessReplies, true);
@@ -189,9 +183,8 @@ try {
   assert.equal(await admin.evaluate(() => localStorage.length), 0);
   assert.equal(await editor.locator('dialog').count(), 0);
   for (const [name, control] of [
-    ['anchors', '[data-anchor-action="new"]'], ['outfits', '[data-anchor-action="new-shared"]'],
+    ['outfits', '[data-anchor-action="new-shared"]'],
     ['worldbooks', '[data-worldbook-file]'], ['artists', '[data-field="positive"]'], ['transfer', '[data-transfer-file]'],
-    ['sifang-appearance', '[name="petScale"]'],
   ]) {
     await navigate(name);
     await editor.locator(control).waitFor();
@@ -199,33 +192,6 @@ try {
   }
   await navigate('transfer');
   assert.ok(await editor.locator('[name="petScale"]').isHidden());
-  // A long character list gets a search box; shorter ones are scanned by eye.
-  await admin.evaluate(async () => {
-    const { saveAnchor } = await import('/dist/anchor-store.js');
-    for (const name of ['艾丽', '贝拉', '赛拉', '黛拉', '艾芙', '格蕾丝', '海伦', '伊莎']) {
-      await saveAnchor({ id: 'search-' + name, name, aliases: [], appearance: '1girl', negative: '',
-        outfits: [{ id: 'uniform', name: '校服', tags: 'school uniform' }], selectedOutfitId: '', portrait: null, updatedAt: Date.now() });
-    }
-  });
-  await navigate('anchors');
-  const anchorSearch = editor.locator('[data-anchor-search]');
-  await anchorSearch.waitFor();
-  assert.equal(await editor.locator('.anchor-record').count(), 8);
-  await anchorSearch.fill('海');
-  assert.equal(await editor.locator('.anchor-record').count(), 1);
-  assert.equal(await editor.locator('.anchor-record strong').textContent(), '海伦');
-  await anchorSearch.fill('校服');
-  assert.equal(await editor.locator('.anchor-record').count(), 8);
-  await anchorSearch.fill('不存在');
-  await editor.getByText('没有名称、别名或服装含「不存在」的角色。').waitFor();
-  assert.equal(await editor.locator('.anchor-record').count(), 0);
-  await anchorSearch.fill('伊');
-  await editor.locator('.anchor-record').getByText('伊莎', { exact: true }).click();
-  await editor.locator('[data-anchor-field="name"]').waitFor();
-  await editor.getByRole('button', { name: '返回列表' }).click();
-  // Coming back from the editor keeps the filter that found the character.
-  assert.equal(await anchorSearch.inputValue(), '伊');
-  assert.equal(await editor.locator('.anchor-record').count(), 1);
   // Addresses from before the split open the page that took the settings over.
   for (const [old, current] of [['workflow', 'risu-workflow'], ['preferences', 'transfer'], ['global', 'image']]) {
     await admin.evaluate(hash => { location.hash = hash; }, old);
@@ -343,12 +309,7 @@ try {
   await admin.locator('#page-picker').selectOption('image');
   await editor.locator('[data-connection="key"]').waitFor();
   assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await admin.locator('#page-picker').selectOption('sifang-workflow');
-  const processPreference = admin.locator('[name="autoProcessReplies"]');
-  const saveWorkflow = () => admin.waitForResponse(response => response.url() === service + '/v1/config' && response.request().method() === 'POST');
-  const disabledProcess = saveWorkflow();
-  await processPreference.uncheck();
-  assert.ok((await disabledProcess).ok());
+  await setClientPreferences({ autoProcessReplies: false });
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(10_000);
   const errors = [];
@@ -477,7 +438,7 @@ try {
   const drawResume = Promise.withResolvers();
   pauseDraw = () => { drawStarted.resolve(); return drawResume.promise; };
   await page.evaluate(async () => {
-    const { onPetEvent } = await import('/packages/plugin-sifang/dist/pet-events.js');
+    const { onPetEvent } = await import('/packages/core/dist/pet-events.js');
     fixture.imageEffects = [];
     fixture.rectReads = 0;
     window.Sifang.ui.imageMarkerRect = async () => { fixture.rectReads++; return null; };
@@ -505,7 +466,6 @@ try {
   const preview = admin.locator('.history-item img').first();
   await preview.waitFor();
   assert.equal(await preview.evaluate(async image => { await image.decode(); return image.naturalWidth; }), 64);
-  // How long pictures are kept belongs with the pictures, not with 四方 automation.
   const retained = saveWorkflow();
   await editor.locator('[name="imageRetentionDays"]').selectOption('7');
   assert.ok((await retained).ok());
@@ -523,7 +483,7 @@ try {
   const resume = Promise.withResolvers();
   pausePlan = () => { started.resolve(); return resume.promise; };
   const stale = page.evaluate(async () => {
-    const { ChatProcessor } = await import('/packages/plugin-sifang/dist/chat-processor.js');
+    const { ChatProcessor } = await import('/packages/core/dist/chat-processor.js');
     return new ChatProcessor(text => { fixture.status = text; }).process();
   });
   try {
@@ -546,10 +506,7 @@ try {
   assert.equal(await page.evaluate(() => fixture.writes), 1);
   assert.match(await page.evaluate(() => fixture.status), /已发生变化/);
 
-  await admin.locator('#page-picker').selectOption('sifang-workflow');
-  const disabledDrawing = saveWorkflow();
-  await admin.locator('[name="autoGenerateImages"]').uncheck();
-  assert.ok((await disabledDrawing).ok());
+  await setClientPreferences({ autoGenerateImages: false });
   // The plugin restores saved pictures through one batched history read right after the page mounts.
   const latestHistory = page.waitForResponse(response => response.url() === service + '/v1/history/marker'
     && response.request().method() === 'POST' && response.request().postDataJSON().latest === true);
@@ -729,7 +686,7 @@ try {
 
   // A normal edit of the latest floor must not fetch the entire directory or notify its neighbours.
   await page.evaluate(async () => {
-    const chat = await import('/packages/plugin-sifang/dist/sifang-chat.js');
+    const chat = await import('/packages/core/dist/sifang-chat.js');
     const neighbour = fixture.history[1997];
     window.Sifang.ui.imageMarkers = async ({ node, markers }) => {
       fixture.markerCalls.push(node);
@@ -740,7 +697,7 @@ try {
   });
   await page.waitForFunction(() => fixture.views['history-1997']?.state === 'idle' && fixture.views['history-1997'].status === '', null, { timeout: 15000 });
   const localCalls = await page.evaluate(async () => {
-    const chat = await import('/packages/plugin-sifang/dist/sifang-chat.js');
+    const chat = await import('/packages/core/dist/sifang-chat.js');
     const before = fixture.indexReads;
     const writes = fixture.writes;
     fixture.floorReads.length = fixture.markerCalls.length = fixture.viewCalls.length = 0;
@@ -773,10 +730,11 @@ try {
   const outfitFile = join(archived, 'travel.jpeg');
   await writeFile(outfitFile, photo);
   await writeFile(join(archived, 'index.json'), JSON.stringify([
-    { shot: 'outfit', view: '服装', outfitId: 'travel', file: outfitFile },
+    { shot: 'outfit', view: '服装', outfitId: 'travel', file: 'travel.jpeg' },
     { shot: 'outfit', view: '服装', outfitId: 'travel', file: join(archived, 'deleted.jpeg') },
     { shot: 'front', outfitId: 'formal', file: outfitFile },
     { shot: 'genitals', view: '下体', file: join(archived, 'deleted.jpeg') },
+    { shot: 'genitals', view: '下体', file: '../body-only-anchor/genitals.jpeg' },
     { shot: 'side', view: '裸体侧面', file: outfitFile },
   ]));
   const unauthenticated = await fetch(service + '/v1/admin/risu/outfit-portraits', { method: 'POST',
@@ -862,7 +820,7 @@ try {
 
   // Consecutive user sends must retain both recent AI replies, including after reload.
   await page.evaluate(async () => {
-    const { awaitSifangChatRefresh } = await import('/packages/plugin-sifang/dist/sifang-chat.js');
+    const { awaitSifangChatRefresh } = await import('/packages/core/dist/sifang-chat.js');
     const latest = fixture.floor;
     const line = fixture.line;
     const extra = [];
@@ -884,7 +842,7 @@ try {
     if (!fixture.views['history-1997']) throw new Error('连续用户消息移除了倒数第二条 AI 回复');
     fixture.emit('save', {});
     await awaitSifangChatRefresh();
-    const { readSifangFloors } = await import('/packages/plugin-sifang/dist/sifang-chat.js');
+    const { readSifangFloors } = await import('/packages/core/dist/sifang-chat.js');
     if (!readSifangFloors().some(f => f.node === 'history-1997')) throw new Error('重新加载后未读取倒数第二条 AI 回复');
     // Release an old illustration once two newer AI replies replace it.
     for (let i = 4; i <= 5; i++) {
@@ -898,7 +856,7 @@ try {
   await admin.locator('#logout').click();
   await admin.locator('#auth').waitFor();
   assert.equal(await admin.evaluate(() => sessionStorage.getItem('witch-paintbox.admin-token')), null);
-  console.log('Sifang browser passed: historical fill, stale historical floor protection, auto-prompt, redraw and on-demand history');
+  console.log('Paintbox service browser passed: historical fill, stale historical floor protection, auto-prompt, redraw and on-demand history');
 } finally {
   await browser?.close();
   if (child.exitCode === null && child.signalCode === null) {

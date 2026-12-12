@@ -1,21 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
-import { buildModelMessages } from '@witch-paintbox/plugin-sifang/runtime/feature-layers.js';
-import { imageSizeMode } from '@witch-paintbox/plugin-sifang/runtime/image-size-mode.js';
-import { imageSizeDimensions, parseImageSize } from '@witch-paintbox/plugin-sifang/runtime/image-size.js';
-import { markerEntries } from '@witch-paintbox/plugin-sifang/runtime/image-marker-history.js';
-import { modelSettingsForProvider } from '@witch-paintbox/plugin-sifang/runtime/model-settings.js';
-import { validateImageSettings } from '@witch-paintbox/plugin-sifang/runtime/image-settings.js';
-import { drawNovelAI, prepareNovelAIPrompt } from '@witch-paintbox/plugin-sifang/runtime/novelai-draw.js';
-import { encodeVibe } from '@witch-paintbox/plugin-sifang/runtime/vibe-transfer.js';
-import { createImageQueue } from '@witch-paintbox/plugin-sifang/runtime/image-queue.js';
-import { createImageInsertionPlan, createSelectedImageInsertionPlan, selectImageInsertionPoints, applyImageInsertions, TRUNCATED_PLAN_NOTE } from '@witch-paintbox/plugin-sifang/runtime/image-insertion.js';
-import { imagePlanningInput } from '@witch-paintbox/plugin-sifang/runtime/image-planning.js';
-import { validCharacterPosition } from '@witch-paintbox/plugin-sifang/runtime/character-position.js';
-import { normalizeIllustrationItems } from '@witch-paintbox/plugin-sifang/runtime/illustration-selection.js';
-import { MAX_IMAGE_MARKERS, MAX_ORIGINAL_LENGTH, parseImageMarkers } from '@witch-paintbox/plugin-sifang/runtime/image-markers.js';
-import { packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
-import { requestServiceModel } from '@witch-paintbox/plugin-sifang/runtime/model-api.js';
+import { buildModelMessages } from '@risu-paintbox/core/runtime/feature-layers.js';
+import { imageSizeMode } from '@risu-paintbox/core/runtime/image-size-mode.js';
+import { imageSizeDimensions, parseImageSize } from '@risu-paintbox/core/runtime/image-size.js';
+import { markerEntries } from '@risu-paintbox/core/runtime/image-marker-history.js';
+import { modelSettingsForProvider } from '@risu-paintbox/core/runtime/model-settings.js';
+import { validateImageSettings } from '@risu-paintbox/core/runtime/image-settings.js';
+import { drawNovelAI, prepareNovelAIPrompt } from '@risu-paintbox/core/runtime/novelai-draw.js';
+import { encodeVibe } from '@risu-paintbox/core/runtime/vibe-transfer.js';
+import { createImageQueue } from '@risu-paintbox/core/runtime/image-queue.js';
+import { createImageInsertionPlan, createSelectedImageInsertionPlan, selectImageInsertionPoints, applyImageInsertions, TRUNCATED_PLAN_NOTE } from '@risu-paintbox/core/runtime/image-insertion.js';
+import { imagePlanningInput } from '@risu-paintbox/core/runtime/image-planning.js';
+import { validCharacterPosition } from '@risu-paintbox/core/runtime/character-position.js';
+import { normalizeIllustrationItems } from '@risu-paintbox/core/runtime/illustration-selection.js';
+import { MAX_IMAGE_MARKERS, MAX_ORIGINAL_LENGTH, parseImageMarkers } from '@risu-paintbox/core/runtime/image-markers.js';
+import { packet, unpack } from '@risu-paintbox/core/runtime/service-protocol.js';
+import { requestServiceModel } from '@risu-paintbox/core/runtime/model-api.js';
 import { bounds, DRAW_INTERVAL_MS, fetchLocalModel, fetchNovelAI, historyDraft, invalid, object, RequestError, text } from './request.mjs';
 import { drawTrace, logDrawTiming } from './draw-timing.mjs';
 
@@ -39,7 +39,7 @@ export function createImageJobs({ config, library, defaultModel }) {
 
   function configured() {
     const snapshot = config.snapshot();
-    if (!snapshot) throw new RequestError('请先在四方插件中把配置与资料库迁到独立服务。', 409, 'setup');
+    if (!snapshot) throw new RequestError('请先在画匣管理台保存绘图服务配置。', 409, 'setup');
     return snapshot;
   }
 

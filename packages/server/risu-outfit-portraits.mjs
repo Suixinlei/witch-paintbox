@@ -1,5 +1,5 @@
 import { readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { risuCardId } from './risu.mjs';
 
 /** The pictures a character was drawn in besides outfits, in display order. */
@@ -33,9 +33,10 @@ export async function archivedPortraits(root, cardId, anchor, thumbnail) {
   // A missing or damaged file yields nothing, so an older usable picture still can.
   async function picture(entry) {
     const type = /\.(png|jpe?g|webp)$/i.exec(entry.file)?.[1].toLowerCase();
-    if (!type || !resolve(entry.file).startsWith(resolve(root, cardId, anchor.id) + sep)) return;
+    const candidate = resolve(root, cardId, anchor.id, entry.file);
+    if (!type || !candidate.startsWith(resolve(root, cardId, anchor.id) + sep)) return;
     try {
-      const file = await realpath(entry.file);
+      const file = await realpath(candidate);
       if (!file.startsWith(directory + sep)) return;
       const buffer = await readFile(file);
       return (await thumbnail(`data:image/${type === 'jpg' ? 'jpeg' : type};base64,${buffer.toString('base64')}`)).webp;
@@ -43,7 +44,7 @@ export async function archivedPortraits(root, cardId, anchor, thumbnail) {
       // A deleted or damaged file should not hide older usable previews.
     }
   }
-  const usable = entry => typeof entry.file === 'string' && isAbsolute(entry.file);
+  const usable = entry => typeof entry.file === 'string' && (isAbsolute(entry.file) || basename(entry.file) === entry.file);
 
   const outfits = new Map();
   const shots = new Map();

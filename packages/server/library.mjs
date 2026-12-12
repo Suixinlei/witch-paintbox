@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
-import { historyScope, historySourceName } from '@witch-paintbox/plugin-sifang/runtime/image-history-data.js';
-import { snapshotImageHistory } from '@witch-paintbox/plugin-sifang/runtime/image-history-store.js';
-import { packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
+import { historyScope, historySourceName } from '@risu-paintbox/core/runtime/image-history-data.js';
+import { snapshotImageHistory } from '@risu-paintbox/core/runtime/image-history-store.js';
+import { packet, unpack } from '@risu-paintbox/core/runtime/service-protocol.js';
 
 const recordFile = /^[a-f0-9]{64}\.wp$/;
 const compare = (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id);

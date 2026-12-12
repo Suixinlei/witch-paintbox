@@ -22,7 +22,7 @@
 - 真实配置导出、解析和文件选择导入；旧文件默认值、无效值拒绝，以及导入后运行中队列上限同步。
 - 1280 × 900 桌面和 390 × 844 手机布局；手机正文无横向溢出，五个一级导航与使用偏好下的子页面入口可用；无页面运行异常。
 
-在仓库根目录运行 `pnpm build` 和 `pnpm test:sifang`。浏览器测试安装 Chromium 后可在本包目录运行 `node tests/workflow-browser.mjs`，也可用 `WITCH_PLAYWRIGHT` 指定 Playwright 模块；截图默认放在 `/tmp/witch-image-workflow-preview/`。若本机 Node 环境开启了无效的环境代理，运行时设置 `NODE_USE_ENV_PROXY=0`。
+在仓库根目录运行 `pnpm build` 和 `pnpm test:core`。浏览器测试安装 Chromium 后可在本包目录运行 `node tests/workflow-browser.mjs`，也可用 `WITCH_PLAYWRIGHT` 指定 Playwright 模块；截图默认放在 `/tmp/witch-image-workflow-preview/`。若本机 Node 环境开启了无效的环境代理，运行时设置 `NODE_USE_ENV_PROXY=0`。
 
 ## 实机验证范围
 
@@ -33,7 +33,7 @@
 
 范围：两个明确的模型 ID `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst`，标准 Images API 的单张静态 PNG、新规划深度字段和尺寸检查。默认模型和已有模型参数保持，未改写任何模型预设或提示词。GIF、SVG、参考图与涂鸦编辑不在本次接入范围。
 
-新增 8 项 `tests/openai-image-26.test.mjs`，使用原始生产模块、拦截的 fetch 和有效 PNG 字节，检查两个模型的标准请求、三个规划档位、默认省略、旧型号与未知别名隔离、尺寸拒绝与有效边界、旧配置兼容、队列参数冻结、错误不重试及模型列表发现。`pnpm test:sifang` 同时运行原 14 项队列测试与上述接口测试。
+新增 8 项 `tests/openai-image-26.test.mjs`，使用原始生产模块、拦截的 fetch 和有效 PNG 字节，检查两个模型的标准请求、三个规划档位、默认省略、旧型号与未知别名隔离、尺寸拒绝与有效边界、旧配置兼容、队列参数冻结、错误不重试及模型列表发现。`pnpm test:core` 同时运行原 14 项队列测试与上述接口测试。
 
 浏览器测试复用已有本机酒馆宿主，并以假密钥和拦截的模型列表／生图响应检查真实设置页、试绘、PNG 下载、IndexedDB 历史、图片属性、完整配置导入导出、旧历史默认值和手机布局。官方 API 域名在测试中主动阻断，不消耗模型额度。运行命令与前文相同；2.6 界面截图命名为 `gpt-image-26-desktop.png` / `gpt-image-26-mobile.png`。
 

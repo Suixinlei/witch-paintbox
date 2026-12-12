@@ -5,16 +5,16 @@ import { resolve } from 'node:path';
 import sharp from 'sharp';
 import { openLibrary } from './library.mjs';
 import { openServiceConfig, CONFIG_LIMIT } from './config.mjs';
-import { registerBuiltinLayers } from '@witch-paintbox/plugin-sifang/runtime/builtin-layers.js';
-import { modelSettingsForProvider } from '@witch-paintbox/plugin-sifang/runtime/model-settings.js';
-import { packet, unpack, PACKET_TYPE, SERVICE_VERSION } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
-import { setServiceRasterDecoder } from '@witch-paintbox/plugin-sifang/runtime/raster-image.js';
-import { fetchServiceModelList } from '@witch-paintbox/plugin-sifang/runtime/model-api.js';
-import { MAX_IMAGE_BYTES } from '@witch-paintbox/plugin-sifang/runtime/image-bytes.js';
-import { withFault } from '@witch-paintbox/plugin-sifang/runtime/pet-events.js';
-import { historyScope } from '@witch-paintbox/plugin-sifang/runtime/image-history-data.js';
-import { prepareImagePrompt } from '@witch-paintbox/plugin-sifang/runtime/image-prompt.js';
-import { defaultSettings } from '@witch-paintbox/plugin-sifang/runtime/settings.js';
+import { registerBuiltinLayers } from '@risu-paintbox/core/runtime/builtin-layers.js';
+import { modelSettingsForProvider } from '@risu-paintbox/core/runtime/model-settings.js';
+import { packet, unpack, PACKET_TYPE, SERVICE_VERSION } from '@risu-paintbox/core/runtime/service-protocol.js';
+import { setServiceRasterDecoder } from '@risu-paintbox/core/runtime/raster-image.js';
+import { fetchServiceModelList } from '@risu-paintbox/core/runtime/model-api.js';
+import { MAX_IMAGE_BYTES } from '@risu-paintbox/core/runtime/image-bytes.js';
+import { withFault } from '@risu-paintbox/core/runtime/pet-events.js';
+import { historyScope } from '@risu-paintbox/core/runtime/image-history-data.js';
+import { prepareImagePrompt } from '@risu-paintbox/core/runtime/image-prompt.js';
+import { defaultSettings } from '@risu-paintbox/core/runtime/settings.js';
 import { openDrawInbox } from './draw-inbox.mjs';
 import { createImageJobs } from './jobs.mjs';
 import { archivedPortraits } from './risu-outfit-portraits.mjs';
@@ -137,7 +137,6 @@ async function route(req, res, signal, isRisu) {
       model: model ? { name: model.mode === 'custom' ? model.model : env.PAINTBOX_MODEL_NAME || '',
         transport: model.transport, configured: model.mode === 'custom' ? Boolean(model.url) : Boolean(env.PAINTBOX_MODEL_URL),
         preset: model.presetName } : null,
-      // What the dashboard shows per scope: 四方 automation and how long the shared history is kept.
       preferences: current ? { autoProcessReplies, autoGenerateImages, imageRetentionDays } : null,
       libraries: current ? { anchors: current.anchors.length, worldbooks: current.worldbooks.length,
         outfits: current.sharedOutfits.length, vibes: current.vibes.items.length } : null,
@@ -160,12 +159,9 @@ async function route(req, res, signal, isRisu) {
   }
   if (req.method === 'GET' && path === '/v1/admin/risu') {
     const { revision, preferences, cards } = risu.snapshot();
-    const sifang = library.categories().find(entry => entry.name.startsWith('四方世界')
-      && entry.scope.startsWith('["character",'));
     return sendJson(res, { revision, preferences, cards: cards.map(({ card, library }) => ({
       id: card.chaId, name: card.name, people: library.anchors.length, backgrounds: library.backgrounds.length,
-    })), sifang: { name: sifang?.name ?? '四方世界', scope: sifang?.scope ?? null,
-      anchors: config.snapshot()?.anchors.length ?? 0 } });
+    })) });
   }
   if (req.method === 'GET' && path === '/v1/client/preferences') {
     const current = config.snapshot();
@@ -330,7 +326,7 @@ async function route(req, res, signal, isRisu) {
   sendJson(res, { count: await library.clean(data.before, signal) });
 }
 
-const pluginManifest = import.meta.resolve('@witch-paintbox/plugin-sifang/manifest.json');
+const corePackage = import.meta.resolve('@risu-paintbox/core/package.json');
 const dashboard = new Map(await Promise.all([
   ['/', 'dashboard.html', 'text/html'],
   ['/dashboard.css', 'dashboard.css', 'text/css'],
@@ -346,7 +342,7 @@ const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (origin && !sameOrigin) {
     res.setHeader('Vary', 'Origin');
-    if (origins.size && !origins.has(origin)) return sendJson(res, { error: '四方世界来源未获独立服务授权。' }, 403);
+    if (origins.size && !origins.has(origin)) return sendJson(res, { error: '请求来源未获绘图服务授权。' }, 403);
     res.setHeader('Access-Control-Allow-Origin', origins.size ? origin : '*');
   }
   if (req.method === 'OPTIONS') {
@@ -361,7 +357,7 @@ const server = createServer(async (req, res) => {
     const asset = /^\/(dist(?:\/pet)?\/[\w-]+\.js|style\.css|pet\/[\w-]+\.webp)$/.exec(req.url)?.[1];
     if (page || asset) {
       const type = page?.type ?? (asset.endsWith('.js') ? 'text/javascript; charset=utf-8' : asset.endsWith('.css') ? 'text/css; charset=utf-8' : 'image/webp');
-      const data = page?.data ?? await readFile(new URL(asset, pluginManifest)).catch(() => null);
+      const data = page?.data ?? await readFile(new URL(asset, corePackage)).catch(() => null);
       if (!data) return sendJson(res, { error: '配置页文件未找到。' }, 404);
       res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' data:; img-src 'self' blob: data:; worker-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
       res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length }).end(data);

@@ -1,64 +1,20 @@
-# 魔女画匣
+# @risu-paintbox/core
 
-## 四方世界运行包（0.2.16）
+画匣内部共享包，不单独发布。服务端通过 `@risu-paintbox/core/runtime/*` 加载编译产物，管理台从同一个包加载编辑器和样式。Risu 插件与服务端共用 `src/service-protocol.ts` 中的协议版本。修改包名或磁盘路径时保持既有包体格式、存储键及历史数据兼容。
 
-四方发布构建会在 TypeScript 语法树上固定宿主模式，移除普通酒馆分支与本地配置同步，并单独使用 `native.css`。构建会拒绝包含本地模型、世界书、角色库、图片数据库、Worker 等实现的产物；JS 上限 130 KB、CSS 上限 12 KB。客户端仍保留楼层校验、提示词标记、选段、服务通信与图片查看，宿主初始化时的聊天复制仍不能由此关闭。
+| 任务 | 入口 |
+| --- | --- |
+| 协议、请求与图片数据 | `src/service-protocol.ts`、`src/service-client.ts`、`src/image-bytes.ts` |
+| 规划和绘图 | `src/image-planning.ts`、`src/image-insertion.ts`、`src/novelai-draw.ts` |
+| 管理台与单卡编辑 | `src/service-editor.ts`、`src/risu-card-editor.ts`、`src/anchor-config.ts` |
+| 持久化、队列和 Risu 接口 | [服务端](../server) |
+| 宿主接入 | [Risu 插件](../plugin-risu/README.md) |
 
-`sifang-standalone-service` 分支只保留根清单、包清单、精简包元数据、一个 JS 和一个样式表，共 5 个文件。桌宠、普通酒馆入口、服务端、Risu、源码和文档不进入该分支。开发源码保留在 `main`。宿主仍会为插件建立聊天兼容环境，运行包精简不改变宿主自身的历史状态复制。
+在仓库根运行 `pnpm --filter @risu-paintbox/core build`、`pnpm test:core`、`pnpm test:service` 和 `pnpm test:service:browser`。改动协议时同时运行 `pnpm test:risu`。部署方式见 [WSL2 指南](../../docs/DEVELOPMENT-WSL2.md)。
 
-## 四方世界低内存模式（0.2.14）
+## 共享模块参考
 
-四方世界使用独立的轻量入口，不加载桌宠、悬浮球、悬浮菜单和本地配置编辑器。打开宿主的插件设置，展开「魔女画匣」，点击「打开魔女画匣」；手动 AI 生图、指定插图、服务连接和生图回顾均从这里进入。接口、预设和角色库继续由现有独立服务管理。
-
-「正文内显示图片」默认关闭：画框保留任务状态，启动和切换聊天只查询是否已有保存图片，不下载原图。需要查看图片时进入「生图回顾」，每页仅加载一张，关闭即释放；也可开启正文内显示，恢复原位预览。自动配图继续运行，已保存的图不会重复生成。设置面板和指定插图均按需创建，关闭后移除 DOM、监听和选段副本；桌宠专用的画框坐标轮询不再运行。
-
-此次优化只控制画匣自身的资源和图片传输，宿主兼容环境自动复制的整段聊天仍需宿主优化，不能保证所有大存档都不会 OOM。以下桌宠及悬浮球说明适用于普通酒馆入口，四方世界入口不启用这些功能。
-
-
-每次生图，都是魔女看板娘施展的一次绘图魔法。
-
-独立的 SillyTavern 前端扩展，提供可拖动悬浮球、五个主板块、从上向下展开的金字塔系谱图，以及使用偏好的保存。
-
-点击缇娅（或悬浮球）打开竖向菜单：**AI生图、指定插图、设置**。按住拖动仍可调整位置，不再区分长按与短按。选择“指定插图”可读取最新回复，按原文行号选择配图位置。图层加载期间、加载失败，或浏览器缺少 `PointerEvent`、`ResizeObserver`、`createImageBitmap`、`matchMedia` 时，仍显示原来的“绘”悬浮球。
-
-也可从酒馆的扩展设置栏展开“魔女画匣”，点击“打开魔女画匣”进入同一设置界面；悬浮球隐藏时仍可使用此入口。
-
-四方世界通过 `Sifang` 原生接口读取楼层、保存配图标记并在原位置显示画框，需要宿主支持 `native-text-write` 与 `native-image-markers`。写 Tag 和出图交给魔女画匣独立服务执行。四方接收完整结果后校验存档、分卷和原文，再写回或显示。
-
-标题右侧的铃铛在打开画匣时，通过酒馆的扩展版本接口检查当前安装分支是否有 Git 更新；有更新时显示红点，悬停可查看分支与本机提交，点击可重新检查。自动检查间隔至少 15 分钟，失败后至少 1 分钟；网络失败或非 Git 安装显示无法检查。更新操作仍在酒馆扩展管理中进行，铃铛不会自动拉取代码或切换分支。
-
-生图 API 仅支持 NovelAI，模型 API 支持酒馆聊天补全连接或自定义接口。界面采用暖白页眉、较低亮度的暖纸色正文底、茶褐文字和金茶色强调；配置页使用下划线与留白分区。
-
-模型 API 的自定义接口刷新成功后，可展开「浏览全部模型」查看完整返回列表。列表搜索与已填模型名独立，每次重新展开时显示全部模型；搜索不会修改当前模型，点击模型名称后才替换，并需点击「保存配置」保留。接口未列出的模型仍可直接手填。
-
-## 四方世界独立服务
-
-同一服务也接收 Risu 画图插件请求。设置独立的 `PAINTBOX_RISU_TOKEN` 后，将该令牌与回环地址填入 Risu 插件。Risu 使用同一个串行绘图队列，其令牌可规划、绘图和回读 Risu 图片。
-
-服务复用画匣的插入点规划、指定插图校验、角色与服装标签展开、世界书、NovelAI 氛围参考。独立服务的生图通道仅支持 NovelAI，读取旧配置时使用其中的 NAI 连接、画师串和正文预设。四方同时开启「回复后自动写 Tag」和「新标记自动出图」时，每条合格的回复只发送一个任务请求，服务完成规划与绘图后一次返回配图标记、生成图片和各张保存状态。只开自动写 Tag 时返回标记，手动出图和重绘一次请求一张。四方核对楼层后才写回。楼层已变化时，已生成的图片仍可在服务历史查看。单张失败可在对应画框手动重试。
-
-在运行服务的设备上进入仓库目录。默认在 WSL2 Bash 中执行，使用 Linux 原生 Node.js 22.12 或更新版本和 pnpm 11.25.0；环境准备见 [WSL2 指南](../../docs/DEVELOPMENT-WSL2.md)。
-
-```bash
-pnpm install --frozen-lockfile
-pnpm build
-# 仅首次新建服务生成令牌；已有服务沿用现有 service.env
-export PAINTBOX_TOKEN="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
-pnpm service
-```
-
-在四方的魔女画匣中打开「服务连接」，填入 `http://127.0.0.1:4783` 和服务访问令牌，再点击「测试并保存」。同一页可将「回复后自动写 Tag」设为开启、关闭或跟随服务，设置保存在当前四方客户端。只想自动生成提示词时，在管理页「四方世界」分组的「自动配图」里关闭「新标记自动出图」。通过「打开服务配置页」进入本机管理页并输入令牌。管理页按用途分组：「全局」是四方与 Risu 共用的接口、预设、画师串、世界书和通用服装，「四方世界」是角色锚点、自动配图和桌宠外观，图片留存在「生图历史」页底部。四方保留配图入口、服务连接与生图回顾。旧版导出的配置 JSON 可以在「配置导入与导出」页导入。
-
-模型连接选「自定义接口」时，沿用画匣里保存的 OpenAI 兼容连接。选「独立服务默认模型」时，在启动服务前设置 `PAINTBOX_MODEL_URL`、`PAINTBOX_MODEL_NAME` 和可选的 `PAINTBOX_MODEL_KEY`，对应服务默认的聊天补全连接。
-
-- 服务默认监听 `127.0.0.1:4783`。`PAINTBOX_HOST` 和 `PAINTBOX_PORT` 可调整监听地址和端口。跨设备使用时，插件连接 HTTPS 入口，可用 `PAINTBOX_ORIGINS` 限定允许访问的四方来源，多个来源用逗号分隔。
-- API 配置和资料库保存在 `paintbox-data/settings.wp`，图片历史和氛围编码也写入同一数据目录，可用 `PAINTBOX_DATA_DIR` 指定路径。配置同步时会传输 API 密钥，建议把数据目录当作包含密钥的本机备份。规划和生图请求只携带任务上下文与覆盖参数。
-- 所有生图入口共用服务端队列，每张图单独入队，同时只执行一张。上一张结束后至少间隔 1.5 秒再开始下一张。NovelAI 在确认请求尚未提交时自动重试最多两次，重试间隔同样为 1.5 秒，并继续占用当前队列位置。取消排队会移除等待中的任务。
-- 四方画框从服务读取最新一张图，打开查看器时才读取重绘历史。关闭查看器会释放历史图片，切换聊天会释放旧画框。浏览器只持久保存服务连接和本机偏好，图片历史、模型配置和资料库由服务保存。
-
-手机设置窗口会在系统安全区内留出额外间距，通常使用约 90% 的可用高度，正文在窗口内滚动；窄屏的 API 切换独立成行，顶部按钮保持至少 44px 点击区域。键盘或浏览器工具栏改变可见区域时，窗口跟随调整并保留输入与草稿。短视口优先使用留白内的剩余高度，双指缩放保留浏览器原有行为。安全区和键盘信息取自当前宿主窗口；宿主未提供安全区时保留基础边距，不修改整个酒馆的 viewport 设置。
-
-看板娘缇娅取代原来的“绘”悬浮球，身边带一只胡桃木画匣；电脑上站在页面底部，手机上站在酒馆输入栏上沿。外观、日常互动、生图与报错表现、台词及退路说明见下节“桌宠缇娅”。
+以下为模块实现与既有数据格式的说明。旧宿主相关内容仅供理解现有代码和回归测试，不作为安装、运维或发布入口。
 
 ## 桌宠缇娅
 
@@ -324,17 +280,9 @@ AI 插入采用增量挂载：服务端确认保存后，才更新内存里的�
 
 每条回复最多解析 64 个块；AI 处理支持原文最多 256 Ki 字符，返回内容及插入后正文最多 512 Ki 字符。插入块沿用原文换行风格，并在需要时补充分隔换行；原有空格和换行保持原样。
 
-## 开发
-
-```sh
-pnpm install --frozen-lockfile
-pnpm --filter @witch-paintbox/plugin-sifang build
-```
-
-只有 TypeScript 编译依赖，没有额外运行时依赖。扩展使用酒馆提供的 jQuery 初始化和 `SillyTavern.getContext()` 保存偏好。
+## 源码索引
 
 ```text
-manifest.json       酒馆扩展安装清单
 src/index.ts        挂载、导航、窗口生命周期
 src/launcher.ts     悬浮球拖动与边界处理
 src/launcher-menu.ts 点击菜单与处理状态
@@ -401,13 +349,3 @@ dist/               TypeScript 编译产物，随 Git 发布
 扩展各处通过 `src/pet-events.ts` 的 `emitPetEvent` 报告进度，桌宠通过 `onPetEvent` 订阅。事件类型包括：`process`（读取、思考、保存）、`image`（`start` / `queued` / `generating`，附带来源 `floor`、`auto`、`config`、`portrait`，以及 NAI 分栏数、排队位置、图片宽高）、`end`（`done` / `failed` / `cancelled` / `dropped`，附带错误类别 `fault` 与完成的图片）、`history`（图片历史是否保存）、`frames`（楼层画框挂载）、`auto`（自动生图等待数）、`ui`（菜单与面板开关）、`stop`。每个 `start` 恰好对应一个 `end`；监听者抛错不会打断生图、保存或渲染。错误可通过 `withFault(error, kind)` 标记类别并由 `petFault(error)` 读出，类别包括 `reference`、`setup`、`host`、`auth`、`quota`、`busy`、`network`、`timeout`、`format`、`decode`、`storage`、`unknown`。`src/pet-targets.ts` 提供楼层画框在页面上的坐标及是否在视野内，供图片飞入动画定位。在仓库根目录运行 `pnpm build`，并提交本包的 `dist/`。
 
 原生路线（`src/sifang-image-control.ts`）与酒馆楼层画框报告同样的桌宠事件，包括 `image` 的开始、排队、绘制，`end` 的完成、失败、取消、丢弃，以及 `history`。`ui.imageMarkerRect({ saveId, node, id })` 返回宿主画框在插件窗口坐标中的位置 `{ left, top, width, height, view }`，`view` 为故事栏可见的范围，画框未画出时返回 `null`；插件在图片完成后约 8 秒内每 100 毫秒读取一次，供飞行定位。`ui.imageMarker` 新增可选字段 `veiled`，为 `true` 时宿主保留图片位置但暂不显示，最多 4 秒后插件自动取消。不支持这两项的宿主会忽略 `veiled`，缇娅改为将图收回画匣，其余功能不受影响。
-
-## Git 发布与安装
-
-宿主通过仓库根目录的 `manifest.json` 加载 `packages/plugin-sifang/dist/index.js`。修改插件后在仓库根目录运行 `pnpm build`，提交本包的 `dist/` 和改动过的资源。用户可沿用原 Git 安装入口。
-
-仓库发布后，用户在酒馆“扩展 → 安装扩展”中填写该 Git 仓库地址，然后刷新页面，点击站在页面右下角的缇娅（或回退状态下的“绘”悬浮球）进入。
-
-此目录不依赖角色卡工程、MVU 或酒馆助手。
-
-参考：[SillyTavern 扩展开发文档](https://docs.sillytavern.app/for-contributors/writing-extensions/)、[SillyTavern 独立请求接口](https://github.com/SillyTavern/SillyTavern/blob/release/public/scripts/custom-request.js)、[NovelAI 模型说明](https://docs.novelai.net/en/image/models/)、[NovelAI 生图接口](https://image.novelai.net/docs/doc.json)。

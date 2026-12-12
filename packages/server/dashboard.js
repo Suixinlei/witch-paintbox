@@ -15,33 +15,26 @@ const historyMore = byId('history-more');
 // Pages in navigation order. `scope` names whose settings they hold, `editor` marks the
 // pages the service editor draws, and `sections` lists what to show when the page is not its own section.
 const scopes = {
-  global: ['全局', '四方与 Risu 共用'],
-  sifang: ['四方世界'],
+  global: ['全局', '所有角色卡共用'],
   risu: ['Risu'],
   records: ['记录'],
 };
 const pages = [
   { id: 'overview', title: '服务概览', description: '各范围的状态和入口。' },
   { id: 'image', scope: 'global', title: '生图 API 与参数', editor: true,
-    description: '绘图服务的连接、密钥、模型与采样参数。四方与 Risu 生图共用。' },
+    description: '绘图服务的连接、密钥、模型与采样参数。' },
   { id: 'artists', scope: 'global', title: '画师词与试绘', editor: true,
     description: '查看画师串的例图、编辑提示词或试绘。Risu 角色卡可以选用这里的全局预设。' },
   { id: 'model', scope: 'global', title: '模型连接', editor: true,
-    description: '读正文、写配图提示词的模型接口，四方与 Risu 共用。' },
+    description: '读正文、写配图提示词的模型接口。' },
   { id: 'prompts', scope: 'global', title: '正文处理 Prompt', editor: true,
     description: '发给模型的预设：条目顺序与内容、世界书和角色资料等功能层、配图标记解析。' },
   { id: 'worldbooks', scope: 'global', title: '世界书', editor: true,
     description: '上传世界书并挂载条目，由「正文处理 Prompt」里的世界书层发送给模型。' },
   { id: 'outfits', scope: 'global', title: '通用服装', editor: true,
-    description: '各角色共用的服装，用 #服装名 调用；四方角色和 Risu 人物都能使用。' },
+    description: '各角色共用的服装，用 #服装名 调用。' },
   { id: 'transfer', scope: 'global', title: '配置导入与导出', editor: true,
     description: '把服务里保存的配置导出为 JSON 备份或分享，或导入一份配置文件。' },
-  { id: 'anchors', scope: 'sifang', title: '角色锚点', editor: true,
-    description: '四方世界角色的固定外貌、人设图和各自的服装库。Risu 的人物锚点在每张角色卡里单独维护。' },
-  { id: 'sifang-workflow', scope: 'sifang', title: '自动配图', editor: true,
-    description: '四方世界客户端在回复后的自动写 Tag 与自动出图，以及出图的等待间隔。' },
-  { id: 'sifang-appearance', scope: 'sifang', title: '桌宠与外观', editor: true,
-    description: '四方世界客户端的桌宠缇娅与画匣色调。色调同时作用于本管理台的配置面板。' },
   { id: 'risu-workflow', scope: 'risu', title: '自动配图',
     description: 'Risu 插件回复完成后的自动配图。模型、生图参数和画师预设沿用全局配置。' },
   { id: 'cards', scope: 'risu', title: '角色卡',
@@ -189,9 +182,6 @@ function renderOverview(risuError = '') {
   const libraries = summary?.libraries;
   const preferences = summary?.preferences;
   const { image, model, history } = summary ?? {};
-  const sifangFlow = !preferences ? '—' : preferences.autoProcessReplies && preferences.autoGenerateImages ? '正文完成 → 模型写 Tag → 自动出图'
-    : preferences.autoProcessReplies ? '正文完成 → 模型写 Tag，图片手动生成'
-    : preferences.autoGenerateImages ? '新配图标记自动出图，不自动写 Tag' : '已关闭';
   const risu = risuError ? undefined : risuOverview;
   const risuAutomatic = risu?.preferences.enabled
     ? `自动规划 · ${risu.preferences.autoDraw ? '自动画图' : '手动画图'} · 每楼最多 ${risu.preferences.maxIllustrations} 张${risu.preferences.dynamicSize ? ' · 动态画幅' : ''}` : '已关闭';
@@ -204,10 +194,6 @@ function renderOverview(risuError = '') {
       ['画师预设', image ? `${image.artists} 套` : '—'],
       ['正文处理模型', model ? `${model.name || '待填写'}${model.preset ? ` · 预设「${model.preset}」` : ''}` : '待初始化'],
       ['资料', libraries ? `世界书 ${libraries.worldbooks} 本 · 通用服装 ${libraries.outfits} 套 · 氛围参考 ${libraries.vibes} 张` : '—'],
-    ]),
-    scopeCard('sifang', '', [
-      ['角色锚点', libraries ? `${libraries.anchors} 人` : '—'],
-      ['自动配图', sifangFlow],
     ]),
     scopeCard('risu', '', [
       ['自动配图', risu ? risuAutomatic : risuError ? '读取失败' : '正在读取…'],

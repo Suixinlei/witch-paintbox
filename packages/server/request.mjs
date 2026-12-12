@@ -3,8 +3,8 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { unpack, PACKET_TYPE } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
-import { ImageResponseError } from '@witch-paintbox/plugin-sifang/runtime/image-bytes.js';
+import { unpack, PACKET_TYPE } from '@risu-paintbox/core/runtime/service-protocol.js';
+import { ImageResponseError } from '@risu-paintbox/core/runtime/image-bytes.js';
 
 export const DRAW_INTERVAL_MS = 1500;
 const preConnectCodes = new Set(['EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);

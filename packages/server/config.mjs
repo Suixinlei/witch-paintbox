@@ -4,9 +4,9 @@ import { readFile, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { parseArchive, retainNovelAI, MAX_ARCHIVE_BYTES } from '@witch-paintbox/plugin-sifang/runtime/config-archive.js';
-import { packet, unpack } from '@witch-paintbox/plugin-sifang/runtime/service-protocol.js';
-import { VIBE_IMAGE_LIMIT } from '@witch-paintbox/plugin-sifang/runtime/vibe-transfer.js';
+import { parseArchive, retainNovelAI, MAX_ARCHIVE_BYTES } from '@risu-paintbox/core/runtime/config-archive.js';
+import { packet, unpack } from '@risu-paintbox/core/runtime/service-protocol.js';
+import { VIBE_IMAGE_LIMIT } from '@risu-paintbox/core/runtime/vibe-transfer.js';
 
 export const CONFIG_LIMIT = 256 * 1024 * 1024;
 

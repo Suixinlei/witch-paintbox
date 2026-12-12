@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { isSharedOutfitReference } from '@witch-paintbox/plugin-sifang/runtime/anchor-store.js';
+import { isSharedOutfitReference } from '@risu-paintbox/core/runtime/anchor-store.js';
 import { bounds, invalid, object, RequestError, text } from './request.mjs';
 
 export const risuDefaults = { enabled: false, autoDraw: false, maxIllustrations: 3, dynamicSize: true, maxInputChars: 100_000, statusPortraits: true };

@@ -2,7 +2,7 @@ import {usesMvu, readFloor, type FloorRef} from "../host/mvu";
 import type { Illustration, Pair } from "../domain/types";
 import type { RisuApi } from "../host/api";
 import { statusBlocks } from "../shared/text";
-import { SERVICE_VERSION } from "../../../plugin-sifang/src/service-protocol";
+import { SERVICE_VERSION } from "../../../core/src/service-protocol";
 
 export interface PaintboxConnection {
   url: string;

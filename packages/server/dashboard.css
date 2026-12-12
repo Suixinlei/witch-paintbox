@@ -1,4 +1,4 @@
-/* 管理台外壳与嵌在页面里的四方插件面板（plugin-sifang/style.css）是同一套纸墨主题：变量名和取值照插件的
+/* 管理台外壳与嵌在页面里的配置面板（core/style.css）是同一套纸墨主题：变量名和取值照插件的
    :host 与夜间块，页面才不会一半是外壳、一半是插件。范围色是管理台另加的：每个范围一种颜料，目录、页头和概览共用。 */
 :root {
   color-scheme: light;
@@ -21,7 +21,6 @@
   --serif: "Noto Serif CJK SC", "Songti SC", STSong, serif;
   --kai: "AR PL UKai CN", KaiTi, STKaiti, "Kaiti SC", var(--serif);
   --scope-global: #89682f;
-  --scope-sifang: #a9542c;
   --scope-risu: #3f6076;
   --scope-records: #756b5b;
 }
@@ -41,7 +40,6 @@
   --section-accent: #f0a85a;
   --danger: #ef8a7c;
   --scope-global: #f0a85a;
-  --scope-sifang: #f08a5a;
   --scope-risu: #8fb8d8;
   --scope-records: #b7a185;
 }
@@ -123,7 +121,6 @@ fieldset { min-width: 0; padding: 0; border: 0; }
 .page-nav a[aria-current="page"] { border-left-color: var(--scope); background: linear-gradient(90deg, var(--scope-soft), transparent); color: var(--scope); font-weight: 600; }
 .page-nav > a { --scope: var(--accent); --scope-soft: color-mix(in oklab, var(--accent) 20%, transparent); }
 .page-nav-group { --scope: var(--scope-global); margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
-.page-nav-group[data-scope="sifang"] { --scope: var(--scope-sifang); }
 .page-nav-group[data-scope="risu"] { --scope: var(--scope-risu); }
 .page-nav-group[data-scope="records"] { --scope: var(--scope-records); }
 .page-nav-group, .scope-card { --scope-soft: color-mix(in oklab, var(--scope) 20%, transparent); }
@@ -132,7 +129,6 @@ fieldset { min-width: 0; padding: 0; border: 0; }
 .page-picker { display: none; }
 .page-content { min-width: 0; }
 #page-content[data-scope="global"] { --scope: var(--scope-global); }
-#page-content[data-scope="sifang"] { --scope: var(--scope-sifang); }
 #page-content[data-scope="risu"] { --scope: var(--scope-risu); }
 #page-content[data-scope="records"] { --scope: var(--scope-records); }
 /* 页头照插件的段落标题：一道淡赭底线，左下压一截颜料。 */
@@ -152,7 +148,6 @@ fieldset { min-width: 0; padding: 0; border: 0; }
 /* 服务概览：一个范围一张卡，写着它的状态和入口。 */
 .scopes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .scope-card { --scope: var(--scope-global); min-width: 0; padding: 16px 18px; border: 1px solid var(--border); border-top: 3px solid var(--scope); border-radius: 10px; background: var(--paper); }
-.scope-card[data-scope="sifang"] { --scope: var(--scope-sifang); }
 .scope-card[data-scope="risu"] { --scope: var(--scope-risu); }
 .scope-card[data-scope="records"] { --scope: var(--scope-records); }
 .scope-head { display: grid; gap: 6px; margin-bottom: 8px; }

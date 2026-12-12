@@ -1,5 +1,5 @@
 {
-  "name": "witch-paintbox",
+  "name": "risu-paintbox",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -8,11 +8,11 @@
     "check:wsl": "node scripts/check-wsl.mjs",
     "test:environment": "node --test scripts/tests/*.test.mjs",
     "build": "pnpm -r --if-present run build",
-    "test": "pnpm test:environment && pnpm build && pnpm test:sifang && pnpm test:service && pnpm test:sifang:browser && pnpm test:risu",
+    "test": "pnpm test:environment && pnpm build && pnpm test:core && pnpm test:service && pnpm test:service:browser && pnpm test:risu",
     "service": "node packages/server/index.mjs",
-    "test:sifang": "pnpm --filter @witch-paintbox/plugin-sifang test",
-    "test:service": "pnpm --filter @witch-paintbox/server test",
-    "test:sifang:browser": "pnpm --filter @witch-paintbox/server test:browser",
-    "test:risu": "pnpm --filter @witch-paintbox/plugin-risu test:e2e"
+    "test:core": "pnpm --filter @risu-paintbox/core test",
+    "test:service": "pnpm --filter @risu-paintbox/server test",
+    "test:service:browser": "pnpm --filter @risu-paintbox/server test:browser",
+    "test:risu": "pnpm --filter @risu-paintbox/plugin-risu test:e2e"
   }
 }
