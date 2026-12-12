@@ -72,7 +72,7 @@ Risu 只读解码器默认定位相邻的 `/mnt/d/Projects/risu`；需要其他�
 - 镜像定义在仓库 `Dockerfile`（多阶段，基础镜像与 risu-nde 同一锁定的 node:24-alpine；Docker Hub 在这台机器上拉取超时，用本地已有镜像；构建内 npm 依赖走 npmmirror，`NPM_REGISTRY` 构建参数可换），`compose.yaml` 管端口、挂载与网络，手动操作用 `bash scripts/docker.sh …`（build / up -d / ps / logs -f / down）。
 - 环境文件是 `~/.config/risu-paintbox/docker.env`，每次部署从 `%LOCALAPPDATA%/WitchPaintbox/service.env` 重新生成，只含令牌与 ORIGINS；HOST、DATA_DIR、LOOPBACK_HOST 等结构项在 compose.yaml 里。数据目录仍是 `D:\WitchPaintbox\data`，绑定挂载为容器 `/data`，没有搬迁；人设归档 `.local/portraits` 挂为 `/portraits`。
 - 容器加入 sub2api 的 compose 网络 `sub2api_sub2api-network`，配置包里指向 127.0.0.1 的模型地址由 `PAINTBOX_LOOPBACK_HOST=sub2api` 在请求时改写成容器名直连。LM Studio 默认模型（PAINTBOX_MODEL_URL/NAME）不带进容器，规划走自定义预设。
-- Docker Desktop 随 Windows 登录自启，容器 `restart: unless-stopped`，不依赖 WSL 实例和保活会话。旧的 systemd 用户服务 `witch-paintbox.service` 已停用，单元文件与最后一个 release 目录（`~/.local/share/witch-paintbox/`）保留作冷回退；计划任务已导出备份后删除。
+- Docker Desktop 随 Windows 登录自启，容器 `restart: unless-stopped`，不依赖 WSL 实例和保活会话。旧的 systemd 用户服务、WSL 里的旧安装目录与旧配置目录、切换前的旧镜像已在 2026-12-12 按用户要求删除，没有冷回退点：出问题用 `update-server.mjs -Apply` 重新构建部署，切换失败会自动回退到上一个镜像 tag；计划任务已导出备份后删除。
 - 查看状态用 `bash scripts/docker.sh ps`，日志用 `bash scripts/docker.sh logs -f server`。
 
 仍然必须调用 Windows 的是 Docker Desktop CLI（`docker.exe`，部署脚本经 WSLENV 传 compose 变量）和退役旧计划任务时的一次性桥接（`scripts/service-task.ps1`）。任务定义备份在 `%LOCALAPPDATA%/WitchPaintbox/backups/task-before-docker-*.xml`。`%LOCALAPPDATA%/WitchPaintbox/service.env` 仍是令牌与设置的来源，每次部署都从它生成容器环境文件，不要删除。
