@@ -1,6 +1,6 @@
 # 服装与构图参考
 
-后续 agent 可使用 [参考检索 skill](../../../.agents/skills/witch-paintbox-reference-search/SKILL.md)，通过小批候选搜索与按来源 ID 展开快速读取资料。Skill 和查询脚本在上一级的 `D:\Projects\.agents\skills\`，两套资料和本组合指南随本仓库维护。
+后续 agent 可使用 [参考检索 skill](../../../.agents/skills/risu-paintbox-reference-search/SKILL.md)，通过小批候选搜索与按来源 ID 展开快速读取资料。Skill 和查询脚本在上一级的 `D:\Projects\.agents\skills\`，两套资料和本组合指南随本仓库维护。
 
 这两套图鉴可以配合使用：先用整套服装确定衣着，再用构图鉴补充镜头、姿势、表情、背景和光影。需要细调鞋袜、袖子、首饰时，也可从构图鉴查单个服饰标签。
 

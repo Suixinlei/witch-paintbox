@@ -1,13 +1,13 @@
 # WSL2 开发与维护
 
-默认在 Ubuntu WSL2 的 `/mnt/d/Projects/witch-paintbox` 工作，使用 Linux 原生 Node.js 22.12+、pnpm 11.25.0、Python 3 和 Git。Windows 的 `D:\Projects\witch-paintbox` 与这里是同一份源码。不要从 WSL PATH 误用 `/mnt/c/.../pnpm`，也不要混用 Windows 安装的 node_modules。
+默认在 Ubuntu WSL2 的 `/mnt/d/Projects/risu-paintbox` 工作，使用 Linux 原生 Node.js 22.12+、pnpm 11.25.0、Python 3 和 Git。Windows 的 `D:\Projects\risu-paintbox` 与这里是同一份源码。不要从 WSL PATH 误用 `/mnt/c/.../pnpm`，也不要混用 Windows 安装的 node_modules。
 
 ## 准备环境
 
-从 Windows 工具入口执行 `wsl.exe -- bash -lc 'cd /mnt/d/Projects/witch-paintbox && <命令>'`。已在 WSL Bash 中则直接运行：
+从 Windows 工具入口执行 `wsl.exe -- bash -lc 'cd /mnt/d/Projects/risu-paintbox && <命令>'`。已在 WSL Bash 中则直接运行：
 
 ```bash
-cd /mnt/d/Projects/witch-paintbox
+cd /mnt/d/Projects/risu-paintbox
 node --version
 command -v node pnpm python3 git
 ```
@@ -51,9 +51,9 @@ git config --local credential.helper manager
 ```bash
 node scripts/check-wsl.mjs
 pnpm build
-pnpm --filter @witch-paintbox/plugin-risu lint
-pnpm --filter @witch-paintbox/plugin-sifang exec playwright install chromium
-pnpm --filter @witch-paintbox/plugin-risu exec playwright install chromium
+pnpm --filter @risu-paintbox/plugin-risu lint
+pnpm --filter @risu-paintbox/core exec playwright install chromium
+pnpm --filter @risu-paintbox/plugin-risu exec playwright install chromium
 pnpm test
 ```
 
@@ -67,10 +67,10 @@ Risu 只读解码器默认定位相邻的 `/mnt/d/Projects/risu`；需要其他�
 
 ## 本机服务的运行方式
 
-本机服务是 Docker Desktop 容器（2026-12-11 起，compose 项目 `witch-paintbox`），用 `/mnt/d/Projects/.agents/skills/witch-paintbox-operations/scripts/update-server.mjs -Apply` 部署：WSL2 里装依赖、构建、跑服务测试，再 `docker.exe compose build` 出镜像、候选容器预检、队列空闲时切换。验收和回滚以[运维技能](../../.agents/skills/witch-paintbox-operations/SKILL.md)为准。运维 skill 和其余卡、画匣的 skill、规则都放在上一级的 `D:\Projects`，见 [`../AGENTS.md`](../AGENTS.md)。
+本机服务是 Docker Desktop 容器（2026-12-11 起，compose 项目 `risu-paintbox`），用 `/mnt/d/Projects/.agents/skills/risu-paintbox-operations/scripts/update-server.mjs -Apply` 部署：WSL2 里装依赖、构建、跑服务测试，再 `docker.exe compose build` 出镜像、候选容器预检、队列空闲时切换。验收和回滚以[运维技能](../../.agents/skills/risu-paintbox-operations/SKILL.md)为准。运维 skill 和其余卡、画匣的 skill、规则都放在上一级的 `D:\Projects`，见 [`../AGENTS.md`](../AGENTS.md)。
 
 - 镜像定义在仓库 `Dockerfile`（多阶段，基础镜像与 risu-nde 同一锁定的 node:24-alpine；Docker Hub 在这台机器上拉取超时，用本地已有镜像；构建内 npm 依赖走 npmmirror，`NPM_REGISTRY` 构建参数可换），`compose.yaml` 管端口、挂载与网络，手动操作用 `bash scripts/docker.sh …`（build / up -d / ps / logs -f / down）。
-- 环境文件是 `~/.config/witch-paintbox/docker.env`，每次部署从 `%LOCALAPPDATA%/WitchPaintbox/service.env` 重新生成，只含令牌与 ORIGINS；HOST、DATA_DIR、LOOPBACK_HOST 等结构项在 compose.yaml 里。数据目录仍是 `D:\WitchPaintbox\data`，绑定挂载为容器 `/data`，没有搬迁；人设归档 `.local/portraits` 挂为 `/portraits`。
+- 环境文件是 `~/.config/risu-paintbox/docker.env`，每次部署从 `%LOCALAPPDATA%/WitchPaintbox/service.env` 重新生成，只含令牌与 ORIGINS；HOST、DATA_DIR、LOOPBACK_HOST 等结构项在 compose.yaml 里。数据目录仍是 `D:\WitchPaintbox\data`，绑定挂载为容器 `/data`，没有搬迁；人设归档 `.local/portraits` 挂为 `/portraits`。
 - 容器加入 sub2api 的 compose 网络 `sub2api_sub2api-network`，配置包里指向 127.0.0.1 的模型地址由 `PAINTBOX_LOOPBACK_HOST=sub2api` 在请求时改写成容器名直连。LM Studio 默认模型（PAINTBOX_MODEL_URL/NAME）不带进容器，规划走自定义预设。
 - Docker Desktop 随 Windows 登录自启，容器 `restart: unless-stopped`，不依赖 WSL 实例和保活会话。旧的 systemd 用户服务 `witch-paintbox.service` 已停用，单元文件与最后一个 release 目录（`~/.local/share/witch-paintbox/`）保留作冷回退；计划任务已导出备份后删除。
 - 查看状态用 `bash scripts/docker.sh ps`，日志用 `bash scripts/docker.sh logs -f server`。
@@ -81,4 +81,4 @@ Risu 插件安装更新是跨平台 TypeScript 脚本，直接由 WSL Node 执�
 
 ## 本地参考库
 
-服装与构图检索见 [组合指南](references/README.md) 和上一级的 [参考检索 skill](../../.agents/skills/witch-paintbox-reference-search/SKILL.md)。参考库同步、离线核对和查询脚本可直接使用 WSL Node；图片与原始提示词共用同一份 docs 文件，无需另复制一份到 Linux home。
+服装与构图检索见 [组合指南](references/README.md) 和上一级的 [参考检索 skill](../../.agents/skills/risu-paintbox-reference-search/SKILL.md)。参考库同步、离线核对和查询脚本可直接使用 WSL Node；图片与原始提示词共用同一份 docs 文件，无需另复制一份到 Linux home。
